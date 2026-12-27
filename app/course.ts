@@ -1,9 +1,10 @@
-export const lessons = [
+import advanced from "./advanced.json";
+const foundation = [
   {
     name: "Meet the kernel",
     time: "8 min",
     intro:
-      "Discover what a kernel does and how it connects your software to the hardware beneath it.",
+      "Start with the link between software and hardware. In six months, you’ll build Linux and prepare a contribution for review.",
     title: "What is a kernel?",
     body: "The kernel is the core of an operating system. It sits between the programs you run and the physical hardware of your computer, managing how they work together.",
     topic: "From C to the screen",
@@ -801,13 +802,102 @@ export const terms: Record<string, string> = {
     "The environment where ordinary programs run with limited hardware access.",
 };
 
-export const modules = [
-  { title: "Foundations", start: 0, end: 7 },
-  { title: "Processes & threads", start: 7, end: 14 },
-  { title: "Memory & I/O", start: 14, end: 21 },
-  { title: "Build & boot", start: 21, end: 28 },
-  { title: "Final project", start: 28, end: 30 },
+export const months = [
+  {
+    title: "First boot",
+    from: 0,
+    to: 4,
+    goal: "Boot your own Linux image and C init in QEMU.",
+  },
+  {
+    title: "Systems programming",
+    from: 4,
+    to: 9,
+    goal: "Measure CPU time and build a process launcher and synchronized handoff.",
+  },
+  {
+    title: "Memory and I/O",
+    from: 9,
+    to: 13,
+    goal: "Collect evidence about page faults, descriptor lifetime and event-driven I/O.",
+  },
+  {
+    title: "Inside Linux",
+    from: 13,
+    to: 17,
+    goal: "Trace startup, test a private kernel change and prepare an upstream checkout.",
+  },
+  {
+    title: "Testing and regressions",
+    from: 17,
+    to: 21,
+    goal: "Write kernel and user-space tests and bisect a regression.",
+  },
+  {
+    title: "Contributing upstream",
+    from: 21,
+    to: 26,
+    goal: "Review documentation, revise a patch series and defend a contribution proposal.",
+  },
 ];
+export const monthFor = (week: number) =>
+  months.findIndex((m) => week >= m.from && week < m.to);
+export const modules = [
+  "Foundations",
+  "Processes & threads",
+  "Memory & I/O",
+  "Build & boot",
+  ...advanced.map((w) => w.title),
+].map((title, k) => ({ title, start: k * 7, end: (k + 1) * 7 }));
+export const lessons = [
+  ...foundation,
+  ...advanced.flatMap((w, j) =>
+    w.rows.map((r, t) => {
+      const i = (j + 4) * 7 + t + (j === 0 ? 2 : 0);
+      const answer = (i * 31 + Math.floor(i / 5) + r.q.length) % 2;
+      const build =
+        r.cmd.includes("kunit.py run --arch") ||
+        r.cmd.includes("make -j2 bzImage") ||
+        r.cmd.includes("git clone");
+      return {
+        name: r.name,
+        time: build ? "45–90 min" : r.cmd.length > 310 ? "45 min" : "25 min",
+        intro: r.body.split(". ")[0].replace(/\.$/, "") + ".",
+        title: r.q,
+        body: r.body.split(". ").slice(1).join(". ") || r.body,
+        topic: "Week " + (j + 5) + " · " + w.title,
+        detail: w.focus,
+        task: r.name,
+        explain:
+          r.body +
+          " Run the lines in order in Bash. Start in " +
+          w.path +
+          " and keep your files between lessons. Inspect each command before moving on.",
+        cmd: "cd " + w.path + "\n" + r.cmd,
+        result: r.result,
+        check: r.check,
+        fix: w.fix,
+        q: r.q,
+        choices: answer ? [r.bad, r.good] : [r.good, r.bad],
+        answer,
+        why: r.body,
+      };
+    }),
+  ),
+];
+export function objective(i: number) {
+  return advanced[Math.floor(i / 7) - 4]?.deliver;
+}
+export function level(i: number) {
+  return i < 28
+    ? "Beginner"
+    : i < 91
+      ? "Intermediate"
+      : i < 147
+        ? "Advanced"
+        : "Contributor";
+}
+
 export const moduleFor = (i: number) =>
   modules.findIndex((m) => i >= m.start && i < m.end);
 Object.assign(terms, {
@@ -843,4 +933,54 @@ Object.assign(terms, {
   Stack: "Memory used for function calls and local data in a thread.",
   RAM: "Working memory where a computer keeps data it is actively using.",
   CPU: "The processor that runs program instructions.",
+});
+
+Object.assign(terms, {
+  KUnit:
+    "A Linux framework for testing kernel functions and behavior inside a kernel.",
+  kselftest:
+    "The kernel’s collection of tests run from user space, often to exercise interfaces exposed by the running kernel.",
+  UAPI: "The interface the kernel exposes to user-space programs.",
+  Regression:
+    "A behavior that worked on an earlier revision and now fails under comparable conditions.",
+  Bisect:
+    "A Git search that repeatedly selects a revision between known working and failing endpoints.",
+  Worktree:
+    "A separate directory checked out from the same Git repository, with its own index and working files.",
+  "Patch series":
+    "An ordered group of related commits prepared for review together.",
+  DCO: "Developer’s Certificate of Origin. Read the exact terms in your checkout’s submitting-patches guide before adding a personal sign-off.",
+  Maintainer:
+    "Someone responsible for a part of Linux who helps review, coordinate or integrate changes.",
+  MAINTAINERS:
+    "The source-tree file that connects paths to maintainers, reviewers, lists and trees.",
+  Upstream:
+    "The project or development tree where shared changes are reviewed and integrated.",
+  Kbuild: "Makefile rules and scripts used to build Linux.",
+  Kconfig:
+    "The language and tools for expressing kernel features, dependencies and configuration choices.",
+  Errno:
+    "The error number set by many C library calls on failure. Read it only when the documented return value indicates failure.",
+  ABI: "The binary contract between two components, including layouts, calling conventions and the behavior exposed to compiled programs.",
+  Futex:
+    "A Linux mechanism that lets a program wait on or wake threads using a word in shared memory.",
+  VFS: "Virtual filesystem, the common interface Linux uses to handle files across filesystem implementations.",
+  Oracle:
+    "A repeatable test that classifies an observation as passing or failing.",
+  KTAP: "Kernel Test Anything Protocol, a structured format for Linux test output.",
+  Reproducer:
+    "A minimal example with the inputs and steps needed to observe a specific behavior.",
+  Diff: "A description of changes between versions. A hunk groups nearby changes with context.",
+  SPDX: "A standard notation for identifying the license of a source file. Follow the applicable license and local conventions.",
+  Trace: "A record of events observed during one execution.",
+  "Open file description":
+    "The kernel object containing file status flags and a current offset. Duplicated descriptors can share it.",
+  Branch: "A movable name for a line of development in Git.",
+  Commit: "A Git snapshot with an explanation, author and parent history.",
+  HEAD: "Git’s current checkout, usually referring to a branch tip.",
+  Base: "The exact source revision against which you prepared and tested a change.",
+  "Staging area":
+    "Git’s index, the proposed snapshot for the next ordinary commit.",
+  Toolchain:
+    "The compiler, linker and related programs used to turn source code into executable files.",
 });

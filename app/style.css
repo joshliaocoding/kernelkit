@@ -908,3 +908,196 @@ nav span {
     padding-block: 7px;
   }
 }
+
+.chooseMonth {
+  margin-bottom: 7px;
+}
+.chooseWeek select {
+  font-size: 12.5px;
+  padding-block: 10px;
+  text-overflow: ellipsis;
+}
+.chooseWeek svg {
+  top: 10px;
+}
+.chooseMonth select {
+  background: var(--mint);
+  color: var(--green);
+  border-color: transparent;
+}
+.chooseMonth svg {
+  color: var(--green);
+}
+nav span {
+  width: 30px;
+  height: 30px;
+  font-size: 11px;
+}
+nav button {
+  padding: 7px 9px;
+}
+footer {
+  padding-block: 10px;
+}
+footer button {
+  padding-block: 10px;
+}
+.months,
+.folioTabs {
+  display: flex;
+  gap: 6px;
+  margin: 22px 0 18px;
+}
+.months button,
+.folioTabs button {
+  flex: 1;
+  background: var(--side);
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  padding: 11px 3px;
+  font-weight: 600;
+}
+.months button[aria-pressed="true"],
+.folioTabs button[aria-pressed="true"] {
+  background: var(--mint);
+  color: var(--green);
+  border-color: var(--green);
+}
+.monthTitle {
+  font-size: 19px;
+  margin: 15px 0 0;
+}
+.unit button {
+  font-size: 12px;
+}
+.unit .passed svg {
+  width: 9px;
+  height: 9px;
+}
+dialog.wide {
+  width: min(94vw, 665px);
+}
+.field {
+  align-items: stretch;
+  flex-direction: column;
+  font-weight: 620;
+  margin: 18px 0;
+}
+.field select {
+  border: 1px solid var(--line);
+  font: inherit;
+  color: var(--fg);
+  background: var(--bg);
+  padding: 12px;
+  border-radius: 8px;
+}
+.field textarea,
+.journal textarea {
+  height: 112px;
+  font-size: 15px;
+  font-weight: 400;
+  line-height: 1.5;
+  resize: vertical;
+}
+.review {
+  align-items: flex-start;
+  line-height: 1.6;
+  gap: 12px;
+  margin: 12px 0;
+}
+.review input {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  accent-color: #087950;
+}
+.advice,
+.journal {
+  background: var(--light);
+  padding: 18px;
+  border-radius: 12px;
+}
+.journal h3 {
+  margin: 0 0 6px;
+}
+.journal p {
+  font-size: 14px;
+  margin-bottom: 14px;
+}
+.journal button,
+.log button {
+  color: var(--green);
+  margin-top: 12px;
+}
+.log p {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+hr {
+  border: 0;
+  border-top: 1px solid var(--line);
+  margin: 24px 0;
+}
+@media (max-width: 1100px) {
+  .chooseWeek select {
+    font-size: 12px;
+  }
+}
+@media (max-width: 650px) {
+  .unit button {
+    font-size: 11px;
+  }
+  .hero .eyebrow {
+    letter-spacing: 0.7px;
+  }
+  .field textarea {
+    font-size: 14px;
+  }
+  .wide section {
+    padding: 15px;
+  }
+  .unit .passed svg {
+    top: 0;
+    right: 0;
+  }
+}
+.guide pre,
+.workshop pre {
+  background: #152723;
+  color: #c6f8d9;
+  border-radius: 10px;
+  font-size: 13px;
+  margin: 16px 0;
+  tab-size: 4;
+}
+.workshop h3 {
+  margin-top: 15px;
+}
+.workshop .option {
+  font-size: 14px;
+  line-height: 1.5;
+}
+.workshop {
+  margin-bottom: 20px;
+}
+.guide summary {
+  line-height: 1.5;
+}
+.terminal pre {
+  tab-size: 4;
+}
+@media (max-width: 540px) {
+  .folioTabs {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+  }
+  .field {
+    min-width: 0;
+  }
+  .field select {
+    width: 100%;
+  }
+  .monthTitle {
+    font-size: 17px;
+  }
+}

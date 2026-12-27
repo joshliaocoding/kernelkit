@@ -1,0 +1,1720 @@
+[
+  {
+    "title": "Build records",
+    "path": "~/kernel-lab",
+    "focus": "A useful test report lets someone else reproduce your exact build. A version string alone cannot distinguish local changes.",
+    "deliver": "Save a build record identifying the toolchain, image, configuration, guest release and test outcome.",
+    "fix": "If the build files are missing, complete Days 21–29 in order. Keep large binaries outside Git.",
+    "rows": [
+      {
+        "name": "Lab tools",
+        "body": "Git records source history. A debugger connects source lines to execution, while a trace records calls across the user and kernel boundary. Install these once on Ubuntu.",
+        "cmd": "sudo apt update\nsudo apt install git git-email gdb strace make gcc python3 flex bison libssl-dev libelf-dev bc cpio diffutils procps util-linux\ngit --version",
+        "result": "git version 2.43.0",
+        "check": "Record your actual Git and GCC versions. Run df -h ~ and plan extra space for several Linux trees and build directories.",
+        "q": "What should another developer know about your compiler?",
+        "good": "Its version and target",
+        "bad": "Only its filename"
+      },
+      {
+        "name": "Build identity",
+        "body": "The host runs one kernel while the source tree describes another. A release label is a useful first check, even though two builds can share it.",
+        "cmd": "uname -r\nmake -s -C linux-6.12.30 kernelrelease\ngcc -dumpmachine",
+        "result": "6.8.0-52-generic\n6.12.30-second\nx86_64-linux-gnu",
+        "check": "Label all three lines. Explain why the host release alone cannot identify the guest.",
+        "q": "Which command describes the configured tree?",
+        "good": "make kernelrelease",
+        "bad": "uname on the host"
+      },
+      {
+        "name": "Archive contents",
+        "body": "An initramfs is an archive. Listing it reveals exactly which executable and device nodes Linux receives without unpacking over existing files.",
+        "cmd": "cpio -itv < initramfs.cpio",
+        "result": "… dev\n… dev/console\n… init",
+        "check": "Find the execute bits on init and the character device for the console. Compare with files.txt.",
+        "q": "Does editing files.txt alone change the archive?",
+        "good": "No, regenerate it",
+        "bad": "Yes, at the next boot"
+      },
+      {
+        "name": "Freeze the inputs",
+        "body": "An image depends on configuration and source. A checksum helps compare files between runs. It cannot tell you whether a program behaves correctly.",
+        "cmd": "sha256sum linux-6.12.30/.config linux-6.12.30/arch/x86/boot/bzImage initramfs.cpio > build.sha256\nsha256sum -c build.sha256",
+        "result": "linux-6.12.30/.config: OK\nlinux-6.12.30/arch/x86/boot/bzImage: OK\ninitramfs.cpio: OK",
+        "check": "Keep this manifest before Week 16. List a change that would invalidate each entry.",
+        "q": "A matching checksum establishes what?",
+        "good": "Matching file contents to practical confidence",
+        "bad": "Correct runtime behavior"
+      },
+      {
+        "name": "Report a boot",
+        "body": "Separate observations from explanations. Seeing PID 1 proves your program reached the print call. It does not prove every kernel subsystem works.",
+        "cmd": "grep -E 'Hello from Linux|Guest PID|Power down' second-boot.log\nwc -c second-boot.log",
+        "result": "Hello from Linux 6.12.30-second!\nGuest PID 1\nreboot: Power down\n… second-boot.log",
+        "check": "Write a five-line report with the setup, command, expected output, observed output and one limitation. Keep the full log locally.",
+        "q": "Which claim does this log support?",
+        "good": "The guest reached user space",
+        "bad": "Every driver passed testing"
+      }
+    ]
+  },
+  {
+    "title": "Error handling",
+    "path": "~/kernel-lab",
+    "focus": "System calls return information that a C program must interpret. Trace each branch and distinguish failure, end of input and partial progress.",
+    "deliver": "Produce a small file reader with a successful read, an empty input and a missing file. Explain all three return paths.",
+    "fix": "Run the reader build first. If trace output is mixed with program output, add -o reader.trace immediately after strace.",
+    "rows": [
+      {
+        "name": "Read a file",
+        "body": "open gives a nonnegative descriptor or -1. read reports a byte count, zero at end of file for a regular file, or -1 on error. perror translates the current error number into a message.",
+        "cmd": "cat > reader.c <<'EOF'\n#include <fcntl.h>\n#include <stdio.h>\n#include <unistd.h>\nint main(int argc, char **argv) {\n    char buf[8];\n    if (argc != 2) return 2;\n    int fd = open(argv[1], O_RDONLY);\n    if (fd < 0) { perror(\"open\"); return 1; }\n    ssize_t n = read(fd, buf, sizeof buf);\n    if (n < 0) perror(\"read\");\n    else printf(\"bytes=%zd\\n\", n);\n    close(fd);\n    return n < 0;\n}\nEOF\ngcc -Wall -Wextra -g reader.c -o reader\nprintf 'abc' > sample\n./reader sample",
+        "result": "bytes=3",
+        "check": "Draw the path from argv[1] to close. Explain why sizeof buf can exceed the returned count.",
+        "q": "What type allows a negative read error?",
+        "good": "ssize_t",
+        "bad": "size_t"
+      },
+      {
+        "name": "Empty input",
+        "body": "An empty regular file opens successfully. A zero-length result on a positive-size read means the current offset has reached the end.",
+        "cmd": "touch empty.sample\n./reader empty.sample\necho \"$?\"",
+        "result": "bytes=0\n0",
+        "check": "Contrast the count with the program status. Ensure empty.sample is actually empty using wc -c.",
+        "q": "Is this read an error?",
+        "good": "No, it reached EOF",
+        "bad": "Yes, it returned no data"
+      },
+      {
+        "name": "Missing path",
+        "body": "Linux normally reports a missing path component as ENOENT. A library wrapper presents -1 and sets errno. Inspect it before calling another library function.",
+        "cmd": "./reader missing-example-file\necho \"$?\"",
+        "result": "open: No such file or directory\n1",
+        "check": "Compare with running ./reader without an argument. Why does one case return 2 before open?",
+        "q": "Which operation failed first for the absent file?",
+        "good": "open",
+        "bad": "read"
+      },
+      {
+        "name": "Read limits",
+        "body": "A buffer limits one read. Bytes beyond the requested length stay available at the next offset. Programs processing streams must handle short reads too.",
+        "cmd": "printf 'abcdefghijkl' > long.sample\n./reader long.sample\nwc -c long.sample",
+        "result": "bytes=8\n12 long.sample",
+        "check": "Predict the next two results for reads on the same descriptor with no changes to the file.",
+        "q": "How many unread bytes remain?",
+        "good": "4",
+        "bad": "0"
+      },
+      {
+        "name": "Trace the wrapper",
+        "body": "Applications can call open while libc implements the request with openat. Loader activity also opens files, so use the path and the returned descriptor to follow just your request.",
+        "cmd": "strace -e openat,read,close ./reader sample 2>&1 | tail -n 6",
+        "result": "… openat(AT_FDCWD, \"sample\", O_RDONLY) = 3\nread(3, \"abc\", 8) = 3\nclose(3) = 0\n…",
+        "check": "Annotate your actual descriptor and byte count separately. They need not be equal.",
+        "q": "Is descriptor 3 guaranteed?",
+        "good": "No, it depends on available slots",
+        "bad": "Yes, every file uses 3"
+      },
+      {
+        "name": "Debug a return",
+        "body": "A debugger pauses execution. The -g option associates machine instructions with source. A breakpoint before read lets you examine the descriptor while the program still owns it.",
+        "cmd": "gdb -q -batch -ex 'break reader.c:9' -ex 'run sample' -ex 'print fd' -ex continue ./reader",
+        "result": "Breakpoint 1 …\n$1 = 3\nbytes=3",
+        "check": "Locate the breakpoint with nl -ba reader.c. If the line moved, set it on read. Compare fd with strace.",
+        "q": "Why compile with -g?",
+        "good": "To associate addresses with source information",
+        "bad": "To force a particular descriptor"
+      },
+      {
+        "name": "Reader test matrix",
+        "body": "One successful invocation cannot exercise all branches. A table of inputs, expected status and observed output exposes paths with different meanings.",
+        "cmd": "for f in sample empty.sample long.sample missing-example-file; do ./reader \"$f\"; echo \"status=$?\"; done",
+        "result": "bytes=3\nstatus=0\nbytes=0\nstatus=0\nbytes=8\nstatus=0\nopen: No such file or directory\nstatus=1",
+        "check": "Extend the reader in a copy. Sum positive counts until zero, retry EINTR and fail on other errors. Check that long.sample now yields 12.",
+        "q": "What stops a successful read loop on a regular file?",
+        "good": "A positive-size read returning zero",
+        "bad": "Any count smaller than the buffer"
+      }
+    ]
+  },
+  {
+    "title": "Process control",
+    "path": "~/kernel-lab",
+    "focus": "A shell coordinates execution, inherited descriptors and exit status. Build one part at a time and compare it with Bash.",
+    "deliver": "Deliver a small launcher that reports an exit code and distinguishes failed exec from an ordinary return using the trace.",
+    "fix": "Run the Bash examples in Ubuntu. Keep the original launcher.c so GDB and trace examples match.",
+    "rows": [
+      {
+        "name": "Argument boundaries",
+        "body": "An argument vector preserves boundaries after shell expansion. Spaces inside quotes stay part of one argument. The final pointer is NULL.",
+        "cmd": "printf '<%s>\\n' alpha 'two words'",
+        "result": "<alpha>\n<two words>",
+        "check": "Remove the quotes and count the resulting fields. Sketch argv for a program receiving those fields.",
+        "q": "How many arguments follow the format string here?",
+        "good": "Two",
+        "bad": "Three"
+      },
+      {
+        "name": "Launch a child",
+        "body": "In the child, execvp searches PATH. Passing argv + 1 skips the launcher’s own name. _exit avoids flushing inherited C library buffers if loading fails. The parent decodes the status only after waitpid succeeds.",
+        "cmd": "cat > launcher.c <<'EOF'\n#include <stdio.h>\n#include <unistd.h>\n#include <sys/wait.h>\nint main(int argc, char **argv) {\n    if (argc < 2) return 2;\n    pid_t p = fork();\n    if (p < 0) return 1;\n    if (!p) {\n        execvp(argv[1], argv + 1);\n        perror(\"execvp\");\n        _exit(127);\n    }\n    int s;\n    if (waitpid(p, &s, 0) < 0) return 1;\n    if (WIFEXITED(s)) printf(\"exit=%d\\n\", WEXITSTATUS(s));\n    else if (WIFSIGNALED(s)) printf(\"signal=%d\\n\", WTERMSIG(s));\n    return 0;\n}\nEOF\ngcc -Wall -g launcher.c -o launcher\n./launcher echo hello",
+        "result": "hello\nexit=0",
+        "check": "Circle the only path that reaches perror. Run ./launcher false and predict both status values.",
+        "q": "When does execvp return?",
+        "good": "On failure",
+        "bad": "After the replacement finishes"
+      },
+      {
+        "name": "Decode status",
+        "body": "The wait status packs multiple kinds of termination into an integer. WIFEXITED checks for an ordinary exit before WEXITSTATUS extracts its value.",
+        "cmd": "./launcher sh -c 'exit 17'\necho \"$?\"",
+        "result": "exit=17\n0",
+        "check": "Explain why the launcher and its child have independent results. Modify a copy to propagate normal child status.",
+        "q": "Which process returned zero?",
+        "good": "The launcher",
+        "bad": "The shell that ran exit 17"
+      },
+      {
+        "name": "Follow descendants",
+        "body": "strace -f follows forked processes. A successful exec replaces the program inside an existing process. The parent may be waiting while the new executable runs.",
+        "cmd": "strace -f -e trace=process -o launch.trace ./launcher /bin/true\ngrep -E 'execve|wait4' launch.trace",
+        "result": "exit=0\n… execve(\"./launcher\", …) = 0\n… execve(\"/bin/true\", …) = 0\n… wait4(…) …",
+        "check": "Label parent and child by PID. The lines can interleave. Find which PID performs the second exec.",
+        "q": "Does the second exec itself allocate a new PID?",
+        "good": "No",
+        "bad": "Yes"
+      },
+      {
+        "name": "Failed execution",
+        "body": "A missing executable can produce 127 in a shell, but a real program can choose that same status. A trace disambiguates the two cases.",
+        "cmd": "./launcher ./absent-demo\n./launcher sh -c 'exit 127'",
+        "result": "execvp: No such file or directory\nexit=127\nexit=127",
+        "check": "Trace both runs from the previous exercise and find the failed execve.",
+        "q": "Can status 127 alone prove an exec failure?",
+        "good": "No",
+        "bad": "Yes"
+      },
+      {
+        "name": "Pipe lifetime",
+        "body": "Each inherited writer keeps a pipe open. A reader waits for end of file until all writers close, even if a writer sends nothing.",
+        "cmd": "time ( (printf x; sleep 1) | wc -c )",
+        "result": "1\nreal … 1s",
+        "check": "Explain why wc waits after receiving x. Compare with printf x | wc -c without sleep.",
+        "q": "What permits EOF after buffered bytes drain?",
+        "good": "The last writer closing",
+        "bad": "The first byte arriving"
+      },
+      {
+        "name": "Pipeline status",
+        "body": "Bash normally reports the last pipeline stage. pipefail exposes a failed earlier stage. Using a subshell confines the option to this experiment.",
+        "cmd": "( false | true; echo \"$?\"; set -o pipefail; false | true; echo \"$?\" )",
+        "result": "0\n1",
+        "check": "Run ./launcher bash -c 'set -o pipefail; false | true'. Draw the tree and explain which status crosses each boundary.",
+        "q": "Why can a successful log collector hide failure?",
+        "good": "Its status may become the pipeline status",
+        "bad": "It changes the first program’s exit value"
+      }
+    ]
+  },
+  {
+    "title": "CPU time",
+    "path": "~/kernel-lab",
+    "focus": "Measure execution time and waiting separately. CPU scheduling experiments need controlled inputs, multiple runs and explicit limits on what the observations prove.",
+    "deliver": "Prepare a timing table with three repeats, CPU affinity, elapsed time, process CPU time and one source of noise.",
+    "fix": "Work with short runs as your own user. Virtual machines and containers may restrict CPU selection or expose fewer counters.",
+    "rows": [
+      {
+        "name": "Clock selection",
+        "body": "A monotonic clock measures intervals without following jumps to calendar time. A process CPU clock counts execution across its threads. Compare both around a sleep.",
+        "cmd": "cat > clocks.c <<'EOF'\n#include <time.h>\n#include <stdio.h>\n#include <unistd.h>\nstatic double now(clockid_t id) {\n    struct timespec t;\n    if (clock_gettime(id, &t)) return -1;\n    return t.tv_sec + t.tv_nsec / 1e9;\n}\nint main(void) {\n    double a = now(CLOCK_MONOTONIC);\n    double b = now(CLOCK_PROCESS_CPUTIME_ID);\n    sleep(1);\n    printf(\"elapsed %.3f cpu %.3f\\n\", now(CLOCK_MONOTONIC)-a,\n           now(CLOCK_PROCESS_CPUTIME_ID)-b);\n}\nEOF\ngcc -Wall clocks.c -o clocks\n./clocks",
+        "result": "elapsed 1.000 cpu 0.000",
+        "check": "Explain rounding and repeat the run. A displayed zero can hide a small positive duration.",
+        "q": "Which clock includes waiting?",
+        "good": "Monotonic elapsed time",
+        "bad": "Process CPU time"
+      },
+      {
+        "name": "CPU work",
+        "body": "A volatile accumulator keeps this teaching loop observable to the compiler. Volatile does not synchronize threads. Changing only the workload helps interpret the two clocks.",
+        "cmd": "sed 's/sleep(1);/volatile unsigned x = 0; for (unsigned i=0;i<50000000;i++) x += i;/' clocks.c > busy.c\ngcc -O2 busy.c -o busy\n./busy",
+        "result": "elapsed 0.085 cpu 0.081",
+        "check": "Compare the ratio of CPU to elapsed time with yesterday. Keep input and optimization settings in your report.",
+        "q": "Why are the two values often similar here?",
+        "good": "The task spends much of its time executing",
+        "bad": "The program is mostly asleep"
+      },
+      {
+        "name": "CPU affinity",
+        "body": "An affinity mask limits where a task can run. The scheduler still decides when it runs. A permitted CPU can be shared with other tasks.",
+        "cmd": "grep Cpus_allowed_list /proc/$$/status\ntaskset -pc $$",
+        "result": "Cpus_allowed_list: 0-3\npid … current affinity list: 0-3",
+        "check": "Identify the first allowed CPU. It might not be CPU zero. Explain why pinning cannot reserve a processor.",
+        "q": "Does affinity ensure exclusive use?",
+        "good": "No",
+        "bad": "Yes"
+      },
+      {
+        "name": "Competing jobs",
+        "body": "Two runnable workers pinned to one logical CPU take turns. Their individual CPU times can stay similar while elapsed times rise.",
+        "cmd": "cpu=$(awk '/Cpus_allowed_list/ {print $2}' /proc/$$/status | cut -d, -f1 | cut -d- -f1)\n( taskset -c \"$cpu\" ./busy & taskset -c \"$cpu\" ./busy & wait )",
+        "result": "elapsed 0.16 cpu 0.08\nelapsed 0.17 cpu 0.08",
+        "check": "Repeat without taskset. Report whether the difference exceeds the variation between runs.",
+        "q": "Can two jobs run simultaneously on one logical CPU?",
+        "good": "No",
+        "bad": "Yes"
+      },
+      {
+        "name": "Switch counters",
+        "body": "A voluntary context switch often follows blocking. An involuntary switch can follow preemption. The counts alone cannot identify who ran next.",
+        "cmd": "sleep 2 & pid=$!\ngrep ctxt_switches /proc/$pid/status\nwait \"$pid\"",
+        "result": "voluntary_ctxt_switches: 1\nnonvoluntary_ctxt_switches: 0",
+        "check": "Run the block together and note sampling races. Explain why a zero count would not disprove blocking.",
+        "q": "Can a snapshot tell which task ran next?",
+        "good": "No",
+        "bad": "Yes"
+      },
+      {
+        "name": "Load and queues",
+        "body": "Linux load averages include runnable tasks and tasks in uninterruptible sleep. The fourth field gives a runnable count over a total entity count at sampling time.",
+        "cmd": "cat /proc/loadavg\nnproc",
+        "result": "0.31 0.25 0.21 1/345 782\n4",
+        "check": "Compare the one-minute trend with the instantaneous count. Note that container CPU limits can differ from host load scope.",
+        "q": "Is 1.00 a percentage?",
+        "good": "No, it is a load measure",
+        "bad": "Yes, it always means 100 percent"
+      },
+      {
+        "name": "Repeatable timing",
+        "body": "A single fast run can reflect warm caches or a quiet machine. Retain all measurements and report the median as well as spread.",
+        "cmd": "for n in 1 2 3; do ./busy; done",
+        "result": "elapsed 0.081 cpu 0.080\nelapsed 0.093 cpu 0.081\nelapsed 0.084 cpu 0.082",
+        "check": "Sort your elapsed times. Repeat the competition experiment three times and explain a possible confounder.",
+        "q": "What is the sample median elapsed time?",
+        "good": "0.084 seconds",
+        "bad": "0.093 seconds"
+      }
+    ]
+  },
+  {
+    "title": "Synchronization",
+    "path": "~/kernel-lab",
+    "focus": "A correct concurrent program states an invariant and explains what protects it. Work from an existing mutex to a one-item handoff.",
+    "deliver": "Annotate the handoff with ownership, the predicate, every wait and the point at which the data becomes visible.",
+    "fix": "Recreate counter.c on Day 13 if necessary. Keep thread programs bounded with timeout and compile with -pthread.",
+    "rows": [
+      {
+        "name": "Name the invariant",
+        "body": "The counter equals the number of completed updates while the lock is held. Two workers with independent locks could both enter. Identify the shared object and every path to it.",
+        "cmd": "grep -nE 'count|lock|join' counter.c",
+        "result": "… pthread_mutex_lock(&lock);\n… count++;\n… pthread_mutex_unlock(&lock);",
+        "check": "Mark the protected update and the later unprotected read. Explain what permits the latter.",
+        "q": "What orders the final read after both updates finish?",
+        "good": "Joining both workers",
+        "bad": "Declaring count static"
+      },
+      {
+        "name": "Reduce contention",
+        "body": "Private work can happen outside a critical section. Accumulating a local subtotal first reduces lock operations but delays visibility of intermediate totals.",
+        "cmd": "sed '/for (int i/,/^    }/c\\    int local = 0;\\n    for (int i=0; i<10000; i++) local++;\\n    pthread_mutex_lock(&lock);\\n    count += local;\\n    pthread_mutex_unlock(&lock);' counter.c > batch.c\ncat batch.c",
+        "result": "… count += local; …",
+        "check": "Inspect the generated code before compiling. Count lock acquisitions per worker and explain when the shared total becomes visible.",
+        "q": "What changed besides the lock count?",
+        "good": "Intermediate visibility",
+        "bad": "Number of worker threads"
+      },
+      {
+        "name": "Preserve results",
+        "body": "A final count is only one part of a contract. Batched publication is valid when observers care only about the final sum and there is no overflow.",
+        "cmd": "gcc -Wall -pthread batch.c -o batch\n./counter\n./batch",
+        "result": "20000\n20000",
+        "check": "Describe a live progress display that would distinguish these implementations. Reformat the generated line into readable C.",
+        "q": "Do matching totals prove identical intermediate behavior?",
+        "good": "No",
+        "bad": "Yes"
+      },
+      {
+        "name": "Wait on a predicate",
+        "body": "The ready flag records state. A condition variable supplies wakeups. pthread_cond_wait releases the mutex while asleep and reacquires it before returning. Always recheck the predicate.",
+        "cmd": "cat > handoff.c <<'EOF'\n#include <pthread.h>\n#include <stdio.h>\nstatic pthread_mutex_t m = PTHREAD_MUTEX_INITIALIZER;\nstatic pthread_cond_t cv = PTHREAD_COND_INITIALIZER;\nstatic int ready, value;\nstatic void *produce(void *arg) {\n    pthread_mutex_lock(&m);\n    value = 73;\n    ready = 1;\n    pthread_cond_signal(&cv);\n    pthread_mutex_unlock(&m);\n    return NULL;\n}\nint main(void) {\n    pthread_t t;\n    if (pthread_create(&t, NULL, produce, NULL)) return 1;\n    pthread_mutex_lock(&m);\n    while (!ready) pthread_cond_wait(&cv, &m);\n    int result = value;\n    pthread_mutex_unlock(&m);\n    pthread_join(t, NULL);\n    printf(\"%d\\n\", result);\n}\nEOF\ngcc -Wall -pthread handoff.c -o handoff\ntimeout 3 ./handoff",
+        "result": "73",
+        "check": "Trace both orderings. If the producer finishes before the consumer takes the lock, which line skips the wait?",
+        "q": "What records a notification that happened early?",
+        "good": "The ready predicate",
+        "bad": "A stored condition signal"
+      },
+      {
+        "name": "Wakeup paths",
+        "body": "On Linux, a pthread implementation can use a futex to block a thread when waiting is necessary. Uncontended operations often stay entirely in user space.",
+        "cmd": "strace -f -e futex -o waits.log ./handoff\nwc -l waits.log",
+        "result": "73\n… waits.log",
+        "check": "Inspect cat waits.log. A futex may also belong to join. Avoid claiming one syscall per mutex.",
+        "q": "Can a lock operate without a syscall on an uncontended path?",
+        "good": "Yes",
+        "bad": "No"
+      },
+      {
+        "name": "Deadlock reasoning",
+        "body": "If one thread holds A while waiting for B and another holds B while waiting for A, neither can proceed. A consistent lock acquisition order prevents this particular cycle.",
+        "cmd": "grep -nE 'mutex_|cond_wait|join' handoff.c",
+        "result": "… pthread_mutex_unlock(&m);\n… pthread_join(t, NULL);",
+        "check": "Draw the cycle if main joined while holding m before the producer acquired it. Explain why the actual order avoids it.",
+        "q": "What can block the producer in that hypothetical cycle?",
+        "good": "The mutex held by the joining thread",
+        "bad": "The printf format"
+      },
+      {
+        "name": "Stress and limits",
+        "body": "A stress test searches many schedules but cannot prove all schedules correct. A separate invariant argument remains necessary.",
+        "cmd": "for i in $(seq 1 30); do timeout 3 ./handoff || break; done | sort | uniq -c",
+        "result": "30 73",
+        "check": "Check the count as well as the value. State one untested schedule and explain why the loop around wait is still needed.",
+        "q": "Do thirty passing runs prove race freedom?",
+        "good": "No",
+        "bad": "Yes"
+      }
+    ]
+  },
+  {
+    "title": "Page faults",
+    "path": "~/kernel-lab",
+    "focus": "Compare what a process reserves with what it touches. Use controlled writes and per-process counters to avoid drawing conclusions from total machine memory.",
+    "deliver": "Submit a small table of page strides, touched offsets and fault deltas with a reason for discrepancies.",
+    "fix": "Use the small fixed allocation. Fault counts vary with page size, huge pages, runtime code and memory pressure.",
+    "rows": [
+      {
+        "name": "Map anonymous RAM",
+        "body": "mmap creates a virtual region. MAP_PRIVATE keeps modifications private. Anonymous memory starts zero-filled. Writing one byte per page usually forces the first physical allocations.",
+        "cmd": "cat > pages.c <<'EOF'\n#include <sys/mman.h>\n#include <sys/resource.h>\n#include <stdio.h>\n#include <unistd.h>\nint main(void) {\n    long step = sysconf(_SC_PAGESIZE);\n    if (step <= 0) return 1;\n    size_t len = 256 * (size_t)step;\n    volatile char *p = mmap(NULL, len, PROT_READ|PROT_WRITE,\n        MAP_PRIVATE|MAP_ANONYMOUS, -1, 0);\n    if (p == MAP_FAILED) return 1;\n    struct rusage a, b;\n    if (getrusage(RUSAGE_SELF, &a)) return 1;\n    for (size_t i = 0; i < len; i += step) p[i] = 1;\n    if (getrusage(RUSAGE_SELF, &b)) return 1;\n    printf(\"minor=%ld major=%ld\\n\", b.ru_minflt-a.ru_minflt,\n           b.ru_majflt-a.ru_majflt);\n    return munmap((void *)p, len) != 0;\n}\nEOF\ngcc -Wall pages.c -o pages\n./pages",
+        "result": "minor=256 major=0",
+        "check": "Estimate bytes reserved and bytes explicitly written. Identify the two snapshots and their scope.",
+        "q": "How many single-byte stores are requested?",
+        "good": "256",
+        "bad": "One per byte of the mapping"
+      },
+      {
+        "name": "Minor versus major",
+        "body": "Minor faults can be satisfied without fetching a page from storage. Major faults require I/O. New anonymous pages often require zero filling rather than disk reads.",
+        "cmd": "for n in 1 2 3; do ./pages; done",
+        "result": "minor=256 major=0\nminor=256 major=0\nminor=256 major=0",
+        "check": "Explain why starting a fresh process recreates demand on every run. Compare with a second traversal in one process.",
+        "q": "Does a page fault always imply disk access?",
+        "good": "No",
+        "bad": "Yes"
+      },
+      {
+        "name": "Change the stride",
+        "body": "Touching only alternating pages keeps the virtual range constant but reduces the number of first writes. Control the mapping size while varying the access pattern.",
+        "cmd": "sed 's/i += step/i += 2 * step/' pages.c > stride.c\ngcc -Wall stride.c -o stride\n./stride",
+        "result": "minor=128 major=0",
+        "check": "Predict the result for four-page strides. Check the last valid offset stays below len.",
+        "q": "What remains constant?",
+        "good": "Mapping length",
+        "bad": "Number of touched pages"
+      },
+      {
+        "name": "Warm pages",
+        "body": "Revisiting a resident writable page typically avoids another first-touch fault. Insert one pass before the first snapshot so the measurement covers only the second pass.",
+        "cmd": "sed '/struct rusage/i\\    for (size_t j=0; j<len; j+=step) p[j]=2;' pages.c > warm.c\ngcc -Wall warm.c -o warm\n./warm",
+        "result": "minor=0 major=0",
+        "check": "Repeat and compare to the cold loop. Report small deviations rather than discarding them.",
+        "q": "Why might the second loop fault less?",
+        "good": "Its mappings already have writable pages",
+        "bad": "It writes fewer offsets"
+      },
+      {
+        "name": "Inspect mappings",
+        "body": "The mapping uses private anonymous pages. strace prints calls that change mappings, while CPU page faults are handled separately. Loader mappings appear too.",
+        "cmd": "strace -e mmap,munmap ./pages 2>&1 | tail -n 8",
+        "result": "… MAP_PRIVATE|MAP_ANONYMOUS …\n… munmap(…) = 0",
+        "check": "Find the mapping whose length equals 256 times your page size. Match its address to munmap.",
+        "q": "Should strace print a separate mmap per store?",
+        "good": "No",
+        "bad": "Yes"
+      },
+      {
+        "name": "Shared or private",
+        "body": "Private mappings modified after fork keep changes local. MAP_SHARED lets related processes observe writes to the same shared mapping. Waiting for the child gives the parent an ordered observation.",
+        "cmd": "cat > share.c <<'EOF'\n#include <sys/mman.h>\n#include <sys/wait.h>\n#include <stdio.h>\n#include <unistd.h>\nint main(void) {\n    int *p = mmap(NULL, sizeof *p, PROT_READ|PROT_WRITE,\n        MAP_ANONYMOUS|MAP_SHARED, -1, 0);\n    if (p == MAP_FAILED) return 1;\n    pid_t id = fork();\n    if (id < 0) return 1;\n    if (!id) { *p = 9; _exit(0); }\n    if (waitpid(id, NULL, 0) < 0) return 1;\n    printf(\"%d\\n\", *p);\n    munmap(p, sizeof *p);\n}\nEOF\ngcc -Wall share.c -o share\n./share",
+        "result": "9",
+        "check": "Draw both virtual address spaces pointing to the same page. What would concurrent writers need beyond this demonstration?",
+        "q": "What establishes the parent’s observation order?",
+        "good": "waitpid after the child writes",
+        "bad": "MAP_SHARED by itself"
+      },
+      {
+        "name": "Copy on write",
+        "body": "Change only the sharing flag. The child’s store to the private mapping leaves the parent’s zero-filled value unchanged. The virtual address can still be identical.",
+        "cmd": "sed s/MAP_SHARED/MAP_PRIVATE/ share.c > private.c\ngcc -Wall private.c -o private\n./share\n./private",
+        "result": "9\n0",
+        "check": "Collect both results alongside your fault table. Explain why virtual address equality cannot prove shared storage.",
+        "q": "What makes the child’s change private?",
+        "good": "The mapping policy",
+        "bad": "A different numeric pointer"
+      }
+    ]
+  },
+  {
+    "title": "File lifetime",
+    "path": "~/kernel-lab",
+    "focus": "A path, an inode, an open file description and a descriptor have different lifetimes. Keep a diagram of their relationships as you change one at a time.",
+    "deliver": "Explain a case where two readers of the same filename see different contents. Include a before-and-after inode table.",
+    "fix": "Run each Bash block as a unit so its descriptors stay open. Use the lab filesystem under your Linux home directory.",
+    "rows": [
+      {
+        "name": "Follow a name",
+        "body": "A symbolic link stores a path. A hard link names an inode. The -L flag tells stat to follow a symbolic link to its target.",
+        "cmd": "mkdir -p links\ncd links\nprintf abc > data\nln -sf data pointer\nstat -c '%n %i' data pointer\nstat -Lc '%n %i' data pointer",
+        "result": "data 101\npointer 102\ndata 101\npointer 101",
+        "check": "Draw the extra lookup made by stat -L. Explain why the two numbers converge.",
+        "q": "What does the symbolic link store?",
+        "good": "A path",
+        "bad": "A second copy of the file"
+      },
+      {
+        "name": "Shared offsets",
+        "body": "Duplicating a descriptor with <& points another slot at the same open file description. Both slots advance one offset. The subshell closes its descriptors on exit.",
+        "cmd": "printf abcdef > letters\n( exec 3<letters; exec 4<&3; head -c 2 <&3; head -c 2 <&4; echo )",
+        "result": "abcd",
+        "check": "Predict what a third one-byte read through 3 would return.",
+        "q": "Where does the second read begin?",
+        "good": "At c",
+        "bad": "At a"
+      },
+      {
+        "name": "Independent opens",
+        "body": "Opening a path twice creates distinct open file descriptions. Equality of inode numbers does not imply shared position.",
+        "cmd": "( exec 3<letters; exec 4<letters; head -c 2 <&3; head -c 2 <&4; echo )",
+        "result": "abab",
+        "check": "Compare the two exec lines with yesterday. Name the object that now exists twice.",
+        "q": "How many independent offsets are present?",
+        "good": "Two",
+        "bad": "One"
+      },
+      {
+        "name": "Rename a file",
+        "body": "A rename over an existing path on one filesystem can replace the directory entry atomically. An existing reader still references the previous object.",
+        "cmd": "( echo old > current; exec 3<current; echo new > replacement; mv replacement current; cat <&3; cat current )",
+        "result": "old\nnew",
+        "check": "Explain how a log reader could keep following the old file after rotation.",
+        "q": "What happens to the open descriptor?",
+        "good": "It retains the old object",
+        "bad": "It automatically follows the new path"
+      },
+      {
+        "name": "Observe the inode",
+        "body": "Linux exposes a process’s open descriptors under /proc. In a Bash subshell BASHPID identifies that actual subshell. An open reference can keep an unlinked file alive.",
+        "cmd": "( echo old > current; exec 3<current; echo new > replacement; mv replacement current; stat -Lc '%i' /proc/$BASHPID/fd/3 current )",
+        "result": "1231\n1232",
+        "check": "Record the two numbers before and after mv by repeating stat inside the block.",
+        "q": "Can the old inode remain live without that directory entry?",
+        "good": "Yes",
+        "bad": "No"
+      },
+      {
+        "name": "Write durability",
+        "body": "A successful write can leave data in the kernel’s cache. fsync requests persistence for a file. Persisting a rename can also require syncing its directory. The guarantees depend on storage and filesystem behavior.",
+        "cmd": "printf evidence > durable.sample\nstrace -e fsync,fdatasync sync durable.sample",
+        "result": "fsync(3) = 0\n…",
+        "check": "Distinguish the file operation you observed from a test of actual power loss.",
+        "q": "Does observing write alone demonstrate crash durability?",
+        "good": "No",
+        "bad": "Yes"
+      },
+      {
+        "name": "Sparse storage",
+        "body": "A large apparent file can contain holes. Reading a hole returns zeros without requiring every block to be allocated. stat reports allocated blocks separately from length.",
+        "cmd": "truncate -s 1M sparse.demo\nstat -c 'bytes=%s blocks=%b unit=%B' sparse.demo\nhead -c 4 sparse.demo | od -An -tu1",
+        "result": "bytes=1048576 blocks=0 unit=512\n0 0 0 0",
+        "check": "Compare apparent and allocated bytes. Add this distinction to your file lifetime diagram.",
+        "q": "Which value expresses logical length?",
+        "good": "bytes",
+        "bad": "blocks multiplied by unit"
+      }
+    ]
+  },
+  {
+    "title": "Event-driven I/O",
+    "path": "~/kernel-lab",
+    "focus": "An event loop waits for readiness and then attempts an operation. Test the boundaries between no data yet, available bytes and end of stream.",
+    "deliver": "Provide a trace with a timeout, a successful read and EOF. Explain how a reader avoids busy waiting.",
+    "fix": "Rebuild the poll example after any source edit. Pipe readiness flags may combine, so inspect bits individually.",
+    "rows": [
+      {
+        "name": "A bounded wait",
+        "body": "poll watches descriptors for events. Its return value counts entries reporting events. Zero indicates timeout. A negative value requires handling an error.",
+        "cmd": "cat > events.c <<'EOF'\n#include <poll.h>\n#include <stdio.h>\n#include <unistd.h>\nint main(void) {\n    int f[2];\n    if (pipe(f)) return 1;\n    struct pollfd p = { .fd=f[0], .events=POLLIN };\n    printf(\"empty=%d\\n\", poll(&p, 1, 20));\n    if (write(f[1], \"abc\", 3) != 3) return 1;\n    if (poll(&p, 1, 100) != 1) return 1;\n    printf(\"readable=%d\\n\", !!(p.revents & POLLIN));\n    close(f[1]);\n    char buf[8];\n    printf(\"data=%zd\\n\", read(f[0], buf, sizeof buf));\n    printf(\"end=%zd\\n\", read(f[0], buf, sizeof buf));\n    close(f[0]);\n}\nEOF\ngcc -Wall events.c -o events\n./events",
+        "result": "empty=0\nreadable=1\ndata=3\nend=0",
+        "check": "Identify the read and write ends. Why can the first poll expire despite a valid descriptor?",
+        "q": "What unit does poll use for timeout?",
+        "good": "Milliseconds",
+        "bad": "Seconds"
+      },
+      {
+        "name": "Readiness bits",
+        "body": "events is the requested mask. revents contains the returned events. Bitwise AND tests one bit even when the kernel reports several flags.",
+        "cmd": "grep -nE 'poll|events' events.c",
+        "result": "… .events=POLLIN …\n… p.revents & POLLIN …",
+        "check": "Work through masks 1 and 17 with a requested bit of 1. Explain why equality would miss a match.",
+        "q": "Does a mask of 17 include bit value 1?",
+        "good": "Yes",
+        "bad": "No"
+      },
+      {
+        "name": "Trace the pipe",
+        "body": "pipe can appear as pipe2 in a syscall trace. Follow the two returned numbers instead of assuming the loader left particular slots free.",
+        "cmd": "strace -e pipe,pipe2,poll,ppoll,read,write,close ./events 2>&1 | tail -n 16",
+        "result": "… poll(…, 1, 20) = 0 …\n… write(…, \"abc\", 3) = 3 …",
+        "check": "Identify the first poll, the data write and the writer closing. Separate stdout writes from pipe writes.",
+        "q": "Which observation establishes delivery into the pipe?",
+        "good": "The successful write on the pipe’s writer",
+        "bad": "A buffered printf"
+      },
+      {
+        "name": "Drain before EOF",
+        "body": "Closing the writer does not discard unread bytes. The first read consumes the buffered data, then the next returns zero. Decrease the read limit to see partial draining.",
+        "cmd": "sed 's/sizeof buf/2/g' events.c > partial.c\ngcc -Wall partial.c -o partial\n./partial",
+        "result": "empty=0\nreadable=1\ndata=2\nend=1",
+        "check": "The label end is now misleading. Add a third read and predict its return.",
+        "q": "What does the second read contain?",
+        "good": "The remaining byte",
+        "bad": "An error code"
+      },
+      {
+        "name": "Nonblocking input",
+        "body": "A nonblocking pipe with a writer but no data returns EAGAIN immediately. That differs from EOF after all writers close. fcntl changes the open file status flags.",
+        "cmd": "cat > empty.c <<'EOF'\n#include <errno.h>\n#include <fcntl.h>\n#include <stdio.h>\n#include <unistd.h>\nint main(void) {\n    int f[2]; char c;\n    if (pipe(f)) return 1;\n    int flags = fcntl(f[0], F_GETFL);\n    if (flags < 0 || fcntl(f[0], F_SETFL, flags | O_NONBLOCK)) return 1;\n    if (read(f[0], &c, 1) < 0 && errno == EAGAIN) puts(\"later\");\n    close(f[1]);\n    printf(\"after close=%zd\\n\", read(f[0], &c, 1));\n    close(f[0]);\n}\nEOF\ngcc -Wall empty.c -o empty\n./empty",
+        "result": "later\nafter close=0",
+        "check": "Explain why immediately looping on EAGAIN could waste a CPU.",
+        "q": "When should this reader wait for readiness?",
+        "good": "After EAGAIN",
+        "bad": "After EOF on this anonymous pipe"
+      },
+      {
+        "name": "Timeout cost",
+        "body": "A zero timeout samples readiness immediately. A positive timeout allows the scheduler to run other tasks. The requested interval is not a precise wakeup deadline.",
+        "cmd": "sed 's/1, 20)/1, 250)/' events.c > delay.c\ngcc -Wall delay.c -o delay\ntime ./delay",
+        "result": "empty=0\n…\nreal … 0.25s",
+        "check": "Compare CPU time with elapsed time as in Week 8. Try a zero timeout and repeat.",
+        "q": "Can a timeout return later than requested?",
+        "good": "Yes",
+        "bad": "No"
+      },
+      {
+        "name": "Design a drain loop",
+        "body": "A robust reader processes positive counts, handles EOF, retries interrupted calls when appropriate and returns to readiness waiting on EAGAIN. It must preserve partial data across calls.",
+        "cmd": "./events\n./partial\n./empty",
+        "result": "… data=3 …\n… data=2 …\nlater\nafter close=0",
+        "check": "Write pseudocode that processes abc exactly once with a two-byte buffer. Label each branch with the test that covers it.",
+        "q": "What should happen to a positive short read?",
+        "good": "Process it and continue",
+        "bad": "Discard it until the buffer fills"
+      }
+    ]
+  },
+  {
+    "title": "Observability",
+    "path": "~/kernel-lab",
+    "focus": "Different tools answer different questions. Source explains possible paths, counters summarize events and traces record a particular run.",
+    "deliver": "Build an evidence table connecting each claim to a tool, scope, time window and limitation.",
+    "fix": "Use your own processes only. Some container environments hide counters. Record unavailable data rather than inventing it.",
+    "rows": [
+      {
+        "name": "Process snapshots",
+        "body": "Linux builds procfs records on demand. Reading two fields at different times can capture different states. Kernel accounting tracks both process and thread identity.",
+        "cmd": "grep -E '^(Name|Pid|Tgid|Threads):' /proc/$$/status",
+        "result": "Name: bash\nTgid: 420\nPid: 420\nThreads: 1",
+        "check": "Explain why a single-threaded Bash shows matching identifiers.",
+        "q": "Is procfs a saved disk snapshot?",
+        "good": "No",
+        "bad": "Yes"
+      },
+      {
+        "name": "Resource limits",
+        "body": "A soft resource limit applies now. A hard limit bounds ordinary increases. Descriptor counts matter in programs opening many pipes.",
+        "cmd": "ulimit -Sn\nulimit -Hn\nls /proc/$$/fd",
+        "result": "1024\n1048576\n0 1 2 255",
+        "check": "Budget two descriptors per new pipe. Explain why existing open files reduce capacity.",
+        "q": "Which limit currently applies?",
+        "good": "Soft",
+        "bad": "Hard in every case"
+      },
+      {
+        "name": "Sample overhead",
+        "body": "A tracer can change timing. A syscall summary aggregates calls and errors but loses their sequence. Compare absolute counts before interpreting time percentages.",
+        "cmd": "strace -c ./reader sample",
+        "result": "bytes=3\n… calls … errors … syscall …",
+        "check": "Compare with a second run on missing-example-file. Identify setup calls unrelated to the failing path.",
+        "q": "Can a summary recover exact order?",
+        "good": "No",
+        "bad": "Yes"
+      },
+      {
+        "name": "Identify the binary",
+        "body": "An executable’s name can be reused. A build ID, when available, helps distinguish artifacts and match debug information.",
+        "cmd": "readelf -n ./reader | grep 'Build ID'\nsha256sum ./reader",
+        "result": "Build ID: …\n… reader",
+        "check": "Record the identifier beside the source revision. Explain why a filename alone is ambiguous.",
+        "q": "Which evidence identifies exact bytes better?",
+        "good": "A file digest",
+        "bad": "The name reader"
+      },
+      {
+        "name": "Stack frames",
+        "body": "A backtrace lists active calls at a pause. A trace lists events over time. A function that has returned may disappear from the stack even though it ran.",
+        "cmd": "gdb -q -batch -ex 'break main' -ex 'run sample' -ex bt ./reader",
+        "result": "… Breakpoint … main …\n#0 main …",
+        "check": "Stop again on reader.c:9. Compare line numbers with source and note the scope of each local.",
+        "q": "Does bt include every earlier call?",
+        "good": "No",
+        "bad": "Yes"
+      },
+      {
+        "name": "Filter noisy logs",
+        "body": "Boot logs interleave subsystems. A narrow filter helps compare runs but can hide the cause of an unexpected event. Retain the originals.",
+        "cmd": "grep -n -C 2 'Hello from Linux' second-boot.log",
+        "result": "… Run /init …\n… Hello from Linux …\n… Guest PID 1 …",
+        "check": "Increase context to five lines. Explain what extra evidence changes your confidence.",
+        "q": "Should a filtered excerpt replace the original log?",
+        "good": "No",
+        "bad": "Yes"
+      },
+      {
+        "name": "Bound a claim",
+        "body": "Evidence must support the specific claim. The same PID can appear in multiple runs. A version string plus build record is stronger evidence of identity.",
+        "cmd": "grep -H -E 'Hello from Linux|Guest PID' first-boot.log second-boot.log",
+        "result": "first-boot.log:Hello from Linux 6.12.30-mykernel!\nsecond-boot.log:Hello from Linux 6.12.30-second!\nsecond-boot.log:Guest PID 1",
+        "check": "Write a concise results table. Include a counterexample to the claim that both runs used the same init binary.",
+        "q": "Which changed between the two original captures?",
+        "good": "Both kernel and user program",
+        "bad": "Only the kernel"
+      }
+    ]
+  },
+  {
+    "title": "Read Linux",
+    "path": "~/kernel-lab/linux-6.12.30",
+    "focus": "Use the pinned Linux 6.12.30 tree to follow startup from architecture code to a user executable. A text search finds candidates. Read callers and conditions before claiming a path ran.",
+    "deliver": "Draw an annotated boot path with five functions, source locations, one conditional branch and the corresponding log evidence.",
+    "fix": "Extract the official source on Day 21 first. Use grep -n for line numbers and grep -A for following context. Source line numbers vary.",
+    "rows": [
+      {
+        "name": "Find the entry",
+        "body": "Architecture-specific startup prepares the machine before entering shared kernel code. The compressed boot image and the decompressed kernel have distinct startup stages.",
+        "cmd": "grep -n 'startup_64' arch/x86/kernel/head_64.S | head\ngrep -n 'start_kernel' arch/x86/kernel/head64.c",
+        "result": "… startup_64 …\n… x86_64_start_kernel …\n… start_kernel();",
+        "check": "Find the bridge from architecture code to the common C entry. Label which file contains assembly.",
+        "q": "Which directory holds this CPU family’s startup code?",
+        "good": "arch/x86",
+        "bad": "fs"
+      },
+      {
+        "name": "Read initialization",
+        "body": "The common entry orders work that later facilities rely on. An early console, memory setup and scheduling cannot simply be moved around without understanding dependencies.",
+        "cmd": "grep -nE 'start_kernel\\(|setup_arch\\(|sched_init\\(|console_init\\(' init/main.c",
+        "result": "… start_kernel(…)\n… setup_arch(…)\n… sched_init() …\n… console_init() …",
+        "check": "Locate the definitions and calls. Explain one reason code needing a scheduler must wait for initialization.",
+        "q": "Does source order prove every conditional call executes?",
+        "good": "No",
+        "bad": "Yes"
+      },
+      {
+        "name": "Kernel threads",
+        "body": "rest_init starts tasks that carry initialization forward. The task destined for PID 1 must be created in the correct order relative to other kernel threads.",
+        "cmd": "grep -A 38 'void .*rest_init(void)' init/main.c",
+        "result": "… user_mode_thread(kernel_init, …) …\n… kernel_thread(kthreadd, …) …",
+        "check": "Find the comment about task creation order. Connect it to your observed Guest PID 1.",
+        "q": "Which function leads toward the first user executable?",
+        "good": "kernel_init",
+        "bad": "kthreadd"
+      },
+      {
+        "name": "Unpack the archive",
+        "body": "The initramfs unpacker recognizes archive records and populates the initial root. When startup can proceed asynchronously, later users need a synchronization point.",
+        "cmd": "grep -nE 'unpack_to_rootfs|populate_rootfs|wait_for_initramfs' init/initramfs.c\ngrep -n 'wait_for_initramfs' init/main.c",
+        "result": "… unpack_to_rootfs …\n… wait_for_initramfs …",
+        "check": "Link the wait to a subsequent filesystem access. Explain why an early lookup could race unpacking.",
+        "q": "What resource must exist before opening /init?",
+        "good": "The populated initial filesystem",
+        "bad": "A network route"
+      },
+      {
+        "name": "Choose init",
+        "body": "The initial RAM filesystem normally supplies /init. A command-line override and fallback paths can change the choice. A successful launch replaces the current program.",
+        "cmd": "grep -nE 'ramdisk_execute_command|run_init_process|/sbin/init' init/main.c",
+        "result": "… ramdisk_execute_command … \"/init\" …\n… run_init_process …",
+        "check": "Distinguish the ramdisk branch from later fallback candidates. Match one log message to a call.",
+        "q": "Does a launch attempt prove successful exec?",
+        "good": "No",
+        "bad": "Yes"
+      },
+      {
+        "name": "Load the ELF",
+        "body": "Linux dispatches executable loading through binary format handlers. The ELF loader examines headers and can load an interpreter for a dynamic executable.",
+        "cmd": "grep -n 'search_binary_handler' fs/exec.c\ngrep -nE 'load_elf_binary|PT_INTERP' fs/binfmt_elf.c",
+        "result": "… search_binary_handler …\n… load_elf_binary …\n… PT_INTERP …",
+        "check": "Compare with Day 24. Locate the condition that selects interpreter handling and explain why static init avoids it.",
+        "q": "Which ELF entry names an interpreter?",
+        "good": "PT_INTERP",
+        "bad": "A file’s permission bits"
+      },
+      {
+        "name": "Audit your path",
+        "body": "A grep hit is a hypothesis. Cross-check source conditions with configuration and observed output before publishing a call chain.",
+        "cmd": "grep -E '^CONFIG_(BINFMT_ELF|BLK_DEV_INITRD)=' .config\ngrep -E 'Run /init|Hello from Linux' ../second-boot.log",
+        "result": "CONFIG_BLK_DEV_INITRD=y\nCONFIG_BINFMT_ELF=y\n… Run /init …\nHello from Linux 6.12.30-second!",
+        "check": "Mark each arrow in your diagram as observed, inferred or conditional. Give one configuration change that could invalidate it.",
+        "q": "What constrains which code was built?",
+        "good": "The build configuration",
+        "bad": "The log filename"
+      }
+    ]
+  },
+  {
+    "title": "Kbuild",
+    "path": "~/kernel-lab/linux-6.12.30",
+    "focus": "Kconfig describes permitted feature combinations. Kbuild selects source objects and invokes the compiler. Trace a choice from configuration text to a real object.",
+    "deliver": "Create a short build note linking a symbol, its dependencies, one Makefile rule and the build artifact.",
+    "fix": "Use the existing in-tree build for this week. Do not mix in-tree artifacts with the clean contributor checkout used later.",
+    "rows": [
+      {
+        "name": "Read Kconfig",
+        "body": "A bool offers two states. A tristate can additionally permit a module when module support and dependencies allow it. Prompts and dependencies affect visibility.",
+        "cmd": "grep -A 12 '^config BINFMT_ELF$' fs/Kconfig.binfmt",
+        "result": "config BINFMT_ELF\n… bool …\n… depends on …",
+        "check": "Identify its type, default and at least one condition. Compare with the current .config.",
+        "q": "Can a bool take m?",
+        "good": "No",
+        "bad": "Yes"
+      },
+      {
+        "name": "Follow an object",
+        "body": "An obj-$(CONFIG_FOO) rule expands according to the configured symbol. The y branch selects built-in objects. The m branch selects a module where available.",
+        "cmd": "grep -n 'CONFIG_BINFMT_ELF' fs/Makefile\ngrep '^CONFIG_BINFMT_ELF=' .config",
+        "result": "… obj-$(CONFIG_BINFMT_ELF) … binfmt_elf.o\nCONFIG_BINFMT_ELF=y",
+        "check": "Write out the expanded Makefile variable name and predict its effect.",
+        "q": "What does obj-y select?",
+        "good": "Built-in objects",
+        "bad": "A module to load later"
+      },
+      {
+        "name": "Generated headers",
+        "body": "The build system also exports configuration to C through generated definitions. These outputs are recreated from configuration inputs.",
+        "cmd": "grep -w CONFIG_BINFMT_ELF include/generated/autoconf.h\ngrep -w CONFIG_BINFMT_ELF include/config/auto.conf",
+        "result": "#define CONFIG_BINFMT_ELF 1\nCONFIG_BINFMT_ELF=y",
+        "check": "Explain why a manual edit to the header would be fragile.",
+        "q": "Where should a durable configuration change begin?",
+        "good": "Kconfig inputs and configuration tools",
+        "bad": "Generated headers"
+      },
+      {
+        "name": "Inspect a symbol",
+        "body": "An object file can expose local symbols to inspection even when other source files cannot call them. Lowercase t often denotes a local text symbol in nm output.",
+        "cmd": "make -j2 fs/binfmt_elf.o\nnm fs/binfmt_elf.o | grep load_elf_binary",
+        "result": "… t load_elf_binary",
+        "check": "Compare the source declaration with the symbol type. Compiler-generated suffixes can vary.",
+        "q": "What does the text section generally hold?",
+        "good": "Executable code",
+        "bad": "Only uninitialized global data"
+      },
+      {
+        "name": "Build metadata",
+        "body": "Kbuild stores command information in hidden .cmd files. A changed compiler command can trigger a rebuild even if the source timestamp stays fixed.",
+        "cmd": "head -c 340 fs/.binfmt_elf.o.cmd\necho",
+        "result": "… gcc …",
+        "check": "Find an include path or compiler flag. Explain why changing a compile flag might invalidate an object.",
+        "q": "Are source timestamps the only build input?",
+        "good": "No",
+        "bad": "Yes"
+      },
+      {
+        "name": "Minimal config",
+        "body": "savedefconfig records choices differing from defaults. Replaying those choices against another release can produce a different full configuration. Preserve the complete configuration for reproducibility.",
+        "cmd": "make savedefconfig\nwc -l defconfig .config\ncp .config ../before-marker.config",
+        "result": "… defconfig\n… .config\n… total",
+        "check": "Keep the full copy. Explain why a shorter defconfig can omit an enabled option.",
+        "q": "Can defaults vary across releases?",
+        "good": "Yes",
+        "bad": "No"
+      },
+      {
+        "name": "Audit dependencies",
+        "body": "A diff tool can report changed configuration symbols. An empty comparison should be interpreted alongside the tool exit code and the selected paths.",
+        "cmd": "scripts/diffconfig ../before-marker.config .config\ncmp ../before-marker.config .config && echo identical",
+        "result": "identical",
+        "check": "Complete your symbol-to-object record. Distinguish configuration equality from binary equality.",
+        "q": "Can identical configs produce different binaries after editing C?",
+        "good": "Yes",
+        "bad": "No"
+      }
+    ]
+  },
+  {
+    "title": "Kernel changes",
+    "path": "~/kernel-lab/linux-6.12.30",
+    "focus": "Add a local boot marker to a private copy of Linux, test the observed change and reverse it. This teaching change has no upstream purpose. Keep it local.",
+    "deliver": "Produce before, modified and restored logs plus the exact one-line change. Separate the kernel message from the existing user greeting.",
+    "fix": "Use the pinned 6.12.30 build only. If your file already has edits, inspect them first. Stop if a patch check fails. Never install this kernel on the host.",
+    "rows": [
+      {
+        "name": "Choose a site",
+        "body": "The boot banner comes from kernel code. A message adjacent to it uses the existing logging path and can be captured through the serial console even before init runs.",
+        "cmd": "grep -n -C 4 'linux_banner' init/main.c\ngrep -m1 'Linux version' ../second-boot.log",
+        "result": "… pr_notice(\"%s\", linux_banner);\n… Linux version 6.12.30-second …",
+        "check": "Explain why a kernel logging helper is appropriate here instead of user-space printf.",
+        "q": "Who emits the existing version banner?",
+        "good": "Kernel startup code",
+        "bad": "Your guest init"
+      },
+      {
+        "name": "Prepare a diff",
+        "body": "Generate an edited copy outside the tree. A unified diff includes context for matching. A diff exit status of 1 means differences were found. Larger values indicate trouble.",
+        "cmd": "sed '/pr_notice(\"%s\", linux_banner);/a\\\tpr_notice(\"KernelKit local boot test\\\\n\");' init/main.c > ../marked.c\ndiff -u --label a/init/main.c --label b/init/main.c init/main.c ../marked.c > ../marker.patch\ncat ../marker.patch",
+        "result": "…\n+\tpr_notice(\"KernelKit local boot test\\n\");",
+        "check": "Verify exactly one added C statement, a tab and the literal backslash-n. Stop if the diff includes unrelated edits.",
+        "q": "What does a plus in a unified diff hunk mean?",
+        "good": "Added line",
+        "bad": "Removed line"
+      },
+      {
+        "name": "Apply with care",
+        "body": "git apply works on files outside Git too. Its check mode validates context without editing. The second command runs only after the check succeeds.",
+        "cmd": "git apply --check ../marker.patch && git apply ../marker.patch\ngrep -n 'KernelKit local' init/main.c",
+        "result": "… pr_notice(\"KernelKit local boot test\\n\");",
+        "check": "Compare the changed file with ../marked.c using cmp. Run only once.",
+        "q": "Does --check modify the file?",
+        "good": "No",
+        "bad": "Yes"
+      },
+      {
+        "name": "Rebuild the image",
+        "body": "The modified translation unit must be compiled and linked into the boot image. Keeping the release label unchanged demonstrates why uname alone cannot verify a source edit.",
+        "cmd": "make -j2 bzImage\nmake -s kernelrelease\nscripts/diffconfig ../before-marker.config .config",
+        "result": "… init/main.o …\n… bzImage is ready …\n6.12.30-second",
+        "check": "Find the compile and link steps. Record whether any configuration differences appeared.",
+        "q": "Can the version stay unchanged despite new code?",
+        "good": "Yes",
+        "bad": "No"
+      },
+      {
+        "name": "Test the marker",
+        "body": "Use the same archive and launch options as the baseline. A new message before init combined with an unchanged greeting is evidence for the intended location.",
+        "cmd": "qemu-system-x86_64 -m 512M -nic none -nographic -no-reboot -kernel arch/x86/boot/bzImage -initrd ../initramfs.cpio -append \"console=ttyS0\" 2>&1 | tee ../marked.log\ngrep -nE 'KernelKit local|Hello from Linux|Guest PID' ../marked.log",
+        "result": "… KernelKit local boot test\n… Hello from Linux 6.12.30-second!\n… Guest PID 1",
+        "check": "Compare line numbers with the original run. Record your actual launch command. Use Ctrl+A then X to exit a stuck guest.",
+        "q": "Which variable did this experiment deliberately change?",
+        "good": "Kernel code",
+        "bad": "The initramfs executable"
+      },
+      {
+        "name": "Reverse the change",
+        "body": "A reverse patch removes just the matching edit. Refuse to continue on conflicts and keep your logs even after restoring the tree.",
+        "cmd": "git apply -R --check ../marker.patch && git apply -R ../marker.patch\ngrep -c 'KernelKit local' init/main.c\nmake -j2 bzImage",
+        "result": "0\n… bzImage is ready …",
+        "check": "A zero match count makes grep return status 1. Confirm the source is restored before building.",
+        "q": "Does reversing source automatically replace an existing image?",
+        "good": "No, rebuild it",
+        "bad": "Yes"
+      },
+      {
+        "name": "Test restoration",
+        "body": "A negative test needs a positive control. Absence of the marker in an empty log is meaningless. Require a successful user greeting as evidence that the boot proceeded.",
+        "cmd": "qemu-system-x86_64 -m 512M -nic none -nographic -no-reboot -kernel arch/x86/boot/bzImage -initrd ../initramfs.cpio -append \"console=ttyS0\" 2>&1 | tee ../restored.log\ngrep 'Hello from Linux' ../restored.log && grep -c 'KernelKit local' ../restored.log",
+        "result": "Hello from Linux 6.12.30-second!\n0",
+        "check": "Compare all three runs. State why a private greeting would waste reviewer time as an upstream patch.",
+        "q": "Which evidence supports restoration?",
+        "good": "A boot greeting and no marker",
+        "bad": "An empty log"
+      }
+    ]
+  },
+  {
+    "title": "Upstream Git",
+    "path": "~/kernel-lab",
+    "focus": "Separate the reproducible teaching kernel from an up-to-date Git checkout. Mainline is a starting point for study. Subsystems may require a different tree or branch.",
+    "deliver": "Record an exact upstream commit, your selected subsystem, its maintainer entry and a proposed test. Keep original lab artifacts outside the repository.",
+    "fix": "Use a fresh directory and sufficient space for a Linux checkout plus builds. A shallow history limits blame, bisection and recipient discovery. Deepen it only when needed.",
+    "rows": [
+      {
+        "name": "Plan the checkout",
+        "body": "A stable tarball has no Git history. Mainline carries current integration work. A shallow clone transfers less history but still needs room for the full working tree and build outputs.",
+        "cmd": "df -h .\ngit --version\nnproc",
+        "result": "… Avail …\ngit version …\n…",
+        "check": "Plan tens of GB of headroom. If space is tight, use the simulated path first. Never clone into your pinned build.",
+        "q": "Where do you conduct upstream study?",
+        "good": "A separate Git checkout",
+        "bad": "The edited teaching archive"
+      },
+      {
+        "name": "Clone mainline",
+        "body": "A remote points at a repository. origin is Git’s default name for it. Depth 20 gives recent ancestry for orientation while limiting the initial download. This step needs network access.",
+        "cmd": "git clone --depth=20 --single-branch https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git upstream\ngit -C upstream remote -v",
+        "result": "Cloning into 'upstream'…\norigin https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git (fetch)\n…",
+        "check": "If this is an existing lab clone, skip cloning and verify origin. Treat the branch tip as time-dependent.",
+        "q": "Does this copy contain full historical context?",
+        "good": "No",
+        "bad": "Yes"
+      },
+      {
+        "name": "Pin a baseline",
+        "body": "HEAD names the checked-out commit. A branch is a movable name. A recorded full ID lets reviewers identify exactly what you tested even after the branch moves.",
+        "cmd": "cd upstream\ngit status --short\ngit rev-parse HEAD | tee ../base-id\ngit branch --show-current",
+        "result": "… full commit ID …\nmaster",
+        "check": "Keep base-id unchanged for later exercises. Record whether the checkout was clean.",
+        "q": "Which is the precise immutable identifier?",
+        "good": "Full commit ID",
+        "bad": "Branch name alone"
+      },
+      {
+        "name": "Read maintainers",
+        "body": "MAINTAINERS contains file patterns, contacts, lists, status and tree information. F includes paths, X excludes paths, T identifies trees and L identifies mailing lists. More than one entry can match.",
+        "cmd": "cd upstream\ngrep -in -A 15 '^KUNIT' MAINTAINERS | head -n 24",
+        "result": "… KUNIT …\n… M: …\n… L: …\n… F: …",
+        "check": "Locate one file pattern and one tree or list. Record roles without copying addresses into public notes.",
+        "q": "Which entry can point to the integration tree?",
+        "good": "T",
+        "bad": "F"
+      },
+      {
+        "name": "Read project rules",
+        "body": "Documentation/process holds guidance within the checkout. Different maintainers can add local expectations for test evidence, base branches and subject prefixes.",
+        "cmd": "cd upstream\nls Documentation/process | grep -E 'submitting|coding|checklist|maintainer'\nhead -n 28 Documentation/process/submitting-patches.rst",
+        "result": "… coding-style.rst …\n… submitting-patches.rst …",
+        "check": "Write a checklist covering target tree, change rationale, validation, sign-off and review. Check subsystem instructions before any real submission.",
+        "q": "Whose specific workflow also matters?",
+        "good": "The affected subsystem’s maintainers",
+        "bad": "Only the author’s preferences"
+      },
+      {
+        "name": "Make a topic branch",
+        "body": "A local topic branch groups a single concern. Switching from a clean tree keeps unrelated edits out. No push is needed to build or review changes locally.",
+        "cmd": "cd upstream\ngit switch -c study/kunit\ngit status -sb",
+        "result": "## study/kunit",
+        "check": "If the branch exists, inspect git status before returning with git switch study/kunit. Compare HEAD with ../base-id.",
+        "q": "Does creating a local branch send patches anywhere?",
+        "good": "No",
+        "bad": "Yes"
+      },
+      {
+        "name": "History limits",
+        "body": "Path-limited logs show changes reachable in your clone. A shallow boundary may look like a root commit and distort attribution. Avoid treating it as the origin of a line.",
+        "cmd": "cd upstream\ngit rev-parse --is-shallow-repository\ngit log -3 --oneline -- lib/kunit",
+        "result": "true\n… available history …",
+        "check": "If history is insufficient, git fetch --deepen=100 origin extends the local window. Document remaining gaps and avoid inferring that a file never changed.",
+        "q": "Can a short shallow log prove a line has no earlier history?",
+        "good": "No",
+        "bad": "Yes"
+      }
+    ]
+  },
+  {
+    "title": "KUnit basics",
+    "path": "~/kernel-lab/upstream",
+    "focus": "KUnit runs unit tests inside a kernel. The Python runner configures, builds and starts a test kernel, then interprets its results. This track uses QEMU on x86-64.",
+    "deliver": "Capture a passing example with its base ID, configuration, filter, selected test count and a limitation of the test.",
+    "fix": "Use the clean upstream checkout. If options or example names changed, use the local runner help and grep the suite. A zero-test run is inconclusive. Allow extra time for the initial build.",
+    "rows": [
+      {
+        "name": "Choose the layer",
+        "body": "KUnit can call internal kernel code directly. A userspace selftest instead exercises an externally visible interface. Choose the layer that can observe the behavior you claim.",
+        "cmd": "ls tools/testing/kunit\nls lib/kunit | grep example",
+        "result": "… kunit.py …\nkunit-example-test.c",
+        "check": "Classify a pure arithmetic helper and a userspace pipe read. Explain which needs a userspace boundary.",
+        "q": "Which layer suits a private kernel helper?",
+        "good": "KUnit",
+        "bad": "Only a shell pipeline"
+      },
+      {
+        "name": "Find the case",
+        "body": "A suite groups test cases. A registered KUNIT_CASE entry connects a test function to the suite. The suite’s name and case name together form a focused filter.",
+        "cmd": "grep -nE 'example_simple_test|\\.name = \"example\"' lib/kunit/kunit-example-test.c",
+        "result": "… example_simple_test …\n… KUNIT_CASE(example_simple_test) …\n… .name = \"example\" …",
+        "check": "Identify definition, registration and suite name separately. Adjust the filter if the tree has changed.",
+        "q": "Does a function definition alone register a test?",
+        "good": "No",
+        "bad": "Yes"
+      },
+      {
+        "name": "Read expectations",
+        "body": "An expectation records a failure and normally allows the test to continue. An assertion stops the current test path on failure. Use an assertion before code that requires a valid prerequisite.",
+        "cmd": "grep -n -A 10 'void example_simple_test' lib/kunit/kunit-example-test.c",
+        "result": "… KUNIT_EXPECT_EQ(test, 1 + 1, 2);",
+        "check": "Describe the actual expression and expected result. Decide how to guard a pointer before dereferencing it.",
+        "q": "What is appropriate when later steps require a valid pointer?",
+        "good": "An assertion that stops the failing path",
+        "bad": "Only a nonfatal expectation"
+      },
+      {
+        "name": "Create a fragment",
+        "body": "A configuration fragment asks for test options. Dependencies still determine the effective build. Keep this small input outside the checkout and inspect the generated config later.",
+        "cmd": "printf 'CONFIG_KUNIT=y\\nCONFIG_KUNIT_EXAMPLE_TEST=y\\n' > ../study.config\ncat ../study.config\ngrep -A 6 '^config KUNIT_EXAMPLE_TEST' lib/kunit/Kconfig",
+        "result": "CONFIG_KUNIT=y\nCONFIG_KUNIT_EXAMPLE_TEST=y\n…",
+        "check": "Explain the distinction between enabling a suite at build time and selecting a case at runtime.",
+        "q": "Can a runtime filter enable code omitted from the build?",
+        "good": "No",
+        "bad": "Yes"
+      },
+      {
+        "name": "Runner options",
+        "body": "KUnit’s architecture selects its execution environment. Explicit x86_64 uses a QEMU configuration. Limit parallel jobs on a small machine. Record the options used.",
+        "cmd": "python3 tools/testing/kunit/kunit.py run --help | grep -E 'arch|jobs|kunitconfig|filter_glob'\ncommand -v qemu-system-x86_64",
+        "result": "… --arch … --jobs … --kunitconfig …\n/usr/bin/qemu-system-x86_64",
+        "check": "Check that each option exists locally. Ensure there is room for the separate .kunit directory.",
+        "q": "Which option chooses the execution architecture?",
+        "good": "--arch",
+        "bad": "--jobs"
+      },
+      {
+        "name": "Run one case",
+        "body": "A filtered run shortens feedback after the first build. A passing summary must include the intended case. Read errors from the earliest failed stage before changing source.",
+        "cmd": "python3 tools/testing/kunit/kunit.py run --arch=x86_64 --jobs=2 --kunitconfig=../study.config 'example.example_simple_test'",
+        "result": "… example_simple_test …\n… Passed: 1 …",
+        "check": "Record the exact case and test count. A configuration or build error is different from a failed expectation.",
+        "q": "What if the filter selects zero tests?",
+        "good": "Investigate the filter and config",
+        "bad": "Record a pass"
+      },
+      {
+        "name": "Audit the run",
+        "body": "The final configuration may include defaults beyond the fragment. Pair it with the source ID and runtime log to make an independently checkable baseline.",
+        "cmd": "git rev-parse HEAD\ngrep '^CONFIG_KUNIT' .kunit/.config | head\ngrep -E 'example_simple_test|not ok' .kunit/test.log | head",
+        "result": "… commit …\nCONFIG_KUNIT=y\n… ok … example_simple_test",
+        "check": "Save the baseline log outside the build directory with cp .kunit/test.log ../kunit-base.log. Explain what an arithmetic smoke test leaves untested.",
+        "q": "Why copy the log?",
+        "good": "The next run can replace it",
+        "bad": "Copying reruns the test"
+      }
+    ]
+  },
+  {
+    "title": "Test a boundary",
+    "path": "~/kernel-lab/upstream",
+    "focus": "Practice test-first development in a disposable local branch. The small helper introduced here is deliberately artificial. It has no place in a real submission.",
+    "deliver": "Present a red, green and expanded test sequence showing why a single input was insufficient. Keep this modification on the study branch.",
+    "fix": "Start on study/kunit with a clean tracked example file. If insertion anchors differ, inspect the file instead of guessing. Preserve unrelated work and stop on unexpected diffs.",
+    "rows": [
+      {
+        "name": "Specify rounding",
+        "body": "Suppose a teaching helper counts four-byte groups needed to hold n bytes. Integer division truncates. Write a table covering zero, exact multiples and both neighboring values.",
+        "cmd": "for n in 0 1 3 4 5 8 9; do echo \"$n -> $((n / 4 + (n % 4 != 0)))\"; done",
+        "result": "0 -> 0\n1 -> 1\n3 -> 1\n4 -> 1\n5 -> 2\n8 -> 2\n9 -> 3",
+        "check": "Explain why adding three before dividing could overflow a fixed-width unsigned type. Use the quotient and a remainder test instead.",
+        "q": "How many groups for five bytes?",
+        "good": "Two",
+        "bad": "One"
+      },
+      {
+        "name": "Create a fixture",
+        "body": "Insert a local helper and a failing check beside the existing example. The Python block verifies the anchor appears once and refuses a duplicate insertion. Inspect the branch and status before running it.",
+        "cmd": "git status -sb\npython3 - <<'PY'\nfrom pathlib import Path\np = Path('lib/kunit/kunit-example-test.c')\ns = p.read_text()\nkey = 'static void example_simple_test(struct kunit *test)\\n{'\nassert s.count(key) == 1 and 'study_groups' not in s\nfn = 'static unsigned int study_groups(unsigned int n)\\n{\\n\\treturn n / 4;\\n}\\n\\n'\ncase = '\\n\\tKUNIT_EXPECT_EQ(test, study_groups(5), 2U);'\np.write_text(s.replace(key, fn + key + case))\nPY\ngit diff --stat",
+        "result": "## study/kunit\n… kunit-example-test.c …",
+        "check": "Read git diff. Predict the observed and expected unsigned values before executing the test.",
+        "q": "Why does truncation fail at five?",
+        "good": "It ignores the leftover byte",
+        "bad": "It allocates one extra group"
+      },
+      {
+        "name": "See it fail",
+        "body": "A regression test should fail for the intended reason. A compilation failure, missing guest or empty selection gives no evidence that the behavioral assertion works.",
+        "cmd": "python3 tools/testing/kunit/kunit.py run --arch=x86_64 --jobs=2 --kunitconfig=../study.config 'example.example_simple_test'",
+        "result": "… FAILED … example_simple_test …\n… study_groups(5) … 1 … 2 …",
+        "check": "Keep the failure with cp .kunit/test.log ../kunit-red.log. Identify file, expression and values in the actual diagnostic.",
+        "q": "What is the expected red result?",
+        "good": "An executed expectation mismatch",
+        "bad": "An unbuildable kernel"
+      },
+      {
+        "name": "Correct the helper",
+        "body": "Count complete groups, then add one only when a remainder exists. A boolean comparison in C evaluates to 0 or 1. Limit the substitution to the local helper.",
+        "cmd": "sed -i '/^static unsigned int study_groups(/,/^}/s@return n / 4;@return n / 4 + (n % 4 != 0);@' lib/kunit/kunit-example-test.c\ngit diff --check\ngit diff -U2",
+        "result": "… return n / 4 + (n % 4 != 0); …",
+        "check": "Evaluate 0, 4 and 5 by hand. Explain why this form avoids the overflow in n + 3.",
+        "q": "What is added for eight bytes?",
+        "good": "Zero",
+        "bad": "One"
+      },
+      {
+        "name": "Run the same test",
+        "body": "Change only the helper. Preserve the test input and expected output so the comparison isolates the correction.",
+        "cmd": "python3 tools/testing/kunit/kunit.py run --arch=x86_64 --jobs=2 --kunitconfig=../study.config 'example.example_simple_test'",
+        "result": "… example_simple_test …\n… Passed: 1 …",
+        "check": "Save cp .kunit/test.log ../kunit-green.log. Compare with the failure. Explain why always returning 2 would also pass this one assertion.",
+        "q": "Does the passing case establish behavior for zero?",
+        "good": "No",
+        "bad": "Yes"
+      },
+      {
+        "name": "Expand coverage",
+        "body": "Several expectations can live inside one registered case. Add zero, exact and just-above-boundary checks. A runner may still report one test case. Run this insertion once.",
+        "cmd": "sed -i '/study_groups(5), 2U);/a\\\tKUNIT_EXPECT_EQ(test, study_groups(0), 0U);\\n\tKUNIT_EXPECT_EQ(test, study_groups(4), 1U);\\n\tKUNIT_EXPECT_EQ(test, study_groups(9), 3U);' lib/kunit/kunit-example-test.c\npython3 tools/testing/kunit/kunit.py run --arch=x86_64 --jobs=2 --kunitconfig=../study.config 'example.example_simple_test'",
+        "result": "… Passed: 1 …",
+        "check": "List which wrong implementations each input rules out. Verify the number of assertions separately from the case count.",
+        "q": "Does four expectations imply four registered cases?",
+        "good": "No",
+        "bad": "Yes"
+      },
+      {
+        "name": "Isolate the exercise",
+        "body": "Review the complete diff and preserve a local patch outside the upstream tree. Reverse only this exercise after checking the diff contains no unrelated edits. Never send these artificial changes.",
+        "cmd": "git diff -- lib/kunit/kunit-example-test.c > ../study-only.diff\ncat ../study-only.diff",
+        "result": "… study_groups …\n… KUNIT_EXPECT_EQ …",
+        "check": "After inspecting the file, run git apply -R --check ../study-only.diff && git apply -R ../study-only.diff then git status --short. Keep the red and green logs as evidence.",
+        "q": "Where does this artificial patch belong?",
+        "good": "Local practice files",
+        "bad": "A maintainer’s inbox"
+      }
+    ]
+  },
+  {
+    "title": "Selftests",
+    "path": "~/kernel-lab/upstream",
+    "focus": "Linux selftests probe observable behavior from user space. A local standalone test uses the kernel’s reporting helpers and exercises the kernel you actually run it on.",
+    "deliver": "Produce a two-check descriptor test with explicit setup failure handling, exit status, kernel identity and coverage limits.",
+    "fix": "Use the upstream kselftest.h header from this checkout. The test runs on your Linux host. Do not claim it tested the QEMU kernel unless you ran it inside that guest.",
+    "rows": [
+      {
+        "name": "Locate the harness",
+        "body": "Selftest directories group tests by interface. Test programs can declare a plan, report individual checks and finish with a process result that automation can interpret.",
+        "cmd": "ls tools/testing/selftests | head\ngrep -nE 'ksft_set_plan|ksft_finished|ksft_test_result\\(' tools/testing/selftests/kselftest.h | head",
+        "result": "… ksft_set_plan …\n… ksft_test_result …",
+        "check": "Find the helpers for success, failure and skip. Explain why an unsupported facility may require a skip.",
+        "q": "Is a skipped check a pass?",
+        "good": "No",
+        "bad": "Yes"
+      },
+      {
+        "name": "Choose the contract",
+        "body": "Duplicating a descriptor shares file status flags such as O_NONBLOCK. The descriptor flag FD_CLOEXEC belongs to an individual descriptor. Test both rules using a pipe you own.",
+        "cmd": "grep -nE 'F_GETFL|F_GETFD|FD_CLOEXEC' include/uapi/asm-generic/fcntl.h",
+        "result": "… F_GETFD …\n… F_GETFL …\n… FD_CLOEXEC …",
+        "check": "Draw two descriptor slots leading to one open file description. Place each flag next to its owner.",
+        "q": "Which flag is specific to one descriptor?",
+        "good": "FD_CLOEXEC",
+        "bad": "O_NONBLOCK"
+      },
+      {
+        "name": "Write a selftest",
+        "body": "Check setup calls before using their results. The two observations use the duplicate after changing the original. A negative fcntl return must never be mistaken for all flags being set.",
+        "cmd": "cat > ../flags.c <<'EOF'\n#include <unistd.h>\n#include <fcntl.h>\n#include \"kselftest.h\"\nint main(void)\n{\n\tint f[2], d, old, status, flags;\n\tksft_print_header();\n\tksft_set_plan(2);\n\tif (pipe(f) || (d = dup(f[0])) < 0)\n\t\tksft_exit_fail_msg(\"setup failed\\n\");\n\told = fcntl(f[0], F_GETFL);\n\tif (old < 0 || fcntl(f[0], F_SETFL, old | O_NONBLOCK) < 0 ||\n\t    fcntl(f[0], F_SETFD, FD_CLOEXEC) < 0)\n\t\tksft_exit_fail_msg(\"cannot set flags\\n\");\n\tstatus = fcntl(d, F_GETFL);\n\tflags = fcntl(d, F_GETFD);\n\tksft_test_result(status >= 0 && (status & O_NONBLOCK), \"shared status\\n\");\n\tksft_test_result(flags >= 0 && !(flags & FD_CLOEXEC), \"local flag\\n\");\n\tclose(d);\n\tclose(f[0]);\n\tclose(f[1]);\n\tksft_finished();\n}\nEOF\ngcc -Wall -Itools/testing/selftests ../flags.c -o ../flags",
+        "result": "Compilation succeeds without program output.",
+        "check": "Walk the setup failure path. Why is reading the duplicate better than checking the original only?",
+        "q": "How many planned results does this program emit on success?",
+        "good": "Two",
+        "bad": "Three"
+      },
+      {
+        "name": "Read test output",
+        "body": "Test Anything Protocol output includes a plan and numbered decisions. The plan helps detect a crash or early exit that would otherwise look like a partial success.",
+        "cmd": "uname -r\n../flags\necho \"$?\"",
+        "result": "… host release …\n… version …\n1..2\nok 1 shared status\nok 2 local flag\n…\n0",
+        "check": "Record your actual host and the result count. Distinguish header provenance from runtime kernel identity.",
+        "q": "Which kernel executed the system calls?",
+        "good": "The running host",
+        "bad": "The checkout used for headers"
+      },
+      {
+        "name": "Test the test",
+        "body": "Create a deliberately inverted expectation in a separate file. Confirm the harness reports failure and returns a failing status. This catches tests that always report success.",
+        "cmd": "sed 's/!(flags & FD_CLOEXEC)/(flags \\& FD_CLOEXEC)/' ../flags.c > ../flags-negative.c\ngcc -Wall -Itools/testing/selftests ../flags-negative.c -o ../flags-negative\n../flags-negative\necho \"$?\"",
+        "result": "… not ok 2 local flag …\n1",
+        "check": "Compare the two sources with diff -u. Save both logs and explain why this failure is deliberate.",
+        "q": "What should the inverted condition produce?",
+        "good": "A reported failed check",
+        "bad": "A skip"
+      },
+      {
+        "name": "Inspect integration",
+        "body": "Selftest Makefiles list generated executables and common rules. Adding a real test requires understanding the local target’s conventions, dependencies and cleanup.",
+        "cmd": "head -n 45 tools/testing/selftests/filesystems/Makefile\ngrep -n 'TEST_GEN_PROGS' tools/testing/selftests/lib.mk | head",
+        "result": "… TEST_GEN_PROGS …",
+        "check": "Locate an existing related test with git grep -n FD_CLOEXEC -- tools/testing/selftests | head. Explain whether your example duplicates it.",
+        "q": "Should a duplicated exercise automatically be submitted?",
+        "good": "No",
+        "bad": "Yes"
+      },
+      {
+        "name": "Prepare evidence",
+        "body": "A report should preserve stdout, stderr and the exit code. Save status immediately because any later command replaces it. Avoid broad privileged test runs for a small question.",
+        "cmd": "../flags > ../flags.tap 2>&1\nrc=$?\nprintf 'status=%s\\n' \"$rc\"\ncat ../flags.tap",
+        "result": "status=0\n… ok 1 …\n… ok 2 …",
+        "check": "State the precise property tested and one missing case such as the effect of exec. Propose an extra assertion and predict the output.",
+        "q": "Why store rc before cat?",
+        "good": "cat changes the shell status",
+        "bad": "cat changes file flags"
+      }
+    ]
+  },
+  {
+    "title": "Bisect a failure",
+    "path": "~/kernel-lab",
+    "focus": "Git bisect uses good and bad observations to narrow a revision range. Practice in a throwaway repository with a known answer. Keep all history and scripts local.",
+    "deliver": "Identify the first failing change, verify its parent, explain the failure and propose a targeted correction.",
+    "fix": "Use a fresh folder called bisect-lab for this exercise only. The fake author identity is local to this disposable repository. Never use it for a public contribution.",
+    "rows": [
+      {
+        "name": "Seed local history",
+        "body": "A useful bisect needs a known-good revision and a repeatable test. The sample script counts four-byte groups. Start with a correct version and a tag naming it.",
+        "cmd": "mkdir bisect-lab && cd bisect-lab && git init -b main && git config --local user.name 'Local Practice' && git config --local user.email 'student@example.invalid' && echo 'echo $(( ($1 + 3) / 4 ))' > groups.sh && git add groups.sh && git commit -m 'groups: Count partial groups' && git tag good",
+        "result": "Initialized empty Git repository …\n… groups: Count partial groups",
+        "check": "Run setup only once. Stop if mkdir fails. Verify bash groups.sh 5 prints 2. This small formula assumes nonnegative, bounded inputs.",
+        "q": "What marks the baseline?",
+        "good": "The good tag",
+        "bad": "The name of the directory"
+      },
+      {
+        "name": "Introduce a regression",
+        "body": "A regression is behavior that previously worked and now fails. Surround a controlled defect with unrelated commits to practice distinguishing coincidence from cause.",
+        "cmd": "cd bisect-lab\necho data > notes\ngit add notes\ngit commit -m 'notes: Record input range'\necho 'echo $(( $1 / 4 ))' > groups.sh\ngit commit -am 'groups: Simplify division'\necho example >> notes\ngit commit -am 'notes: Add example'\ngit tag bad\ngit log --oneline",
+        "result": "… notes: Add example\n… groups: Simplify division\n… notes: Record input range\n… groups: Count partial groups",
+        "check": "Compare results for 4 and 5. Why is testing only 4 ineffective?",
+        "q": "What is the actual result for 5 on bad?",
+        "good": "1",
+        "bad": "2"
+      },
+      {
+        "name": "Write an oracle",
+        "body": "An oracle decides good or bad for a given checkout. For git bisect run, zero means good, status 125 means untestable and ordinary status 1 means bad. Keep the test outside changing history.",
+        "cmd": "cat > check-groups.sh <<'EOF'\ntest -f groups.sh || exit 125\nresult=$(bash groups.sh 5) || exit 125\ntest \"$result\" = 2\nEOF\ncd bisect-lab\nbash ../check-groups.sh\necho \"$?\"",
+        "result": "1",
+        "check": "Test the known good input separately. Explain why a missing dependency must not silently classify a revision as bad.",
+        "q": "Which status asks Git to skip an untestable revision?",
+        "good": "125",
+        "bad": "1"
+      },
+      {
+        "name": "Select endpoints",
+        "body": "The first positional endpoint is bad and the next is good. Git changes the working tree as it tests intermediate revisions. Start only with a clean disposable tree.",
+        "cmd": "cd bisect-lab\ngit status --short\ngit bisect start bad good",
+        "result": "Bisecting: …",
+        "check": "Run git log -1 --oneline. Note the current revision can be neither endpoint.",
+        "q": "Where does the test run?",
+        "good": "The currently checked-out revision",
+        "bad": "Always the bad tag"
+      },
+      {
+        "name": "Automate the search",
+        "body": "Git repeatedly checks out a candidate, invokes the oracle and uses its status to choose the remaining range. Never point an automated runner at untrusted code.",
+        "cmd": "cd bisect-lab\ngit bisect run bash ../check-groups.sh\ngit bisect log > ../bisect.log",
+        "result": "… is the first bad commit\n… groups: Simplify division …",
+        "check": "Read the log. Explain the difference between first failing change for this test and sole possible cause of every symptom.",
+        "q": "What did Git actually establish?",
+        "good": "The transition for this oracle and history",
+        "bad": "All possible bugs in the program"
+      },
+      {
+        "name": "Verify the boundary",
+        "body": "Compare the candidate with its parent and rerun the same input on both. In this fixed linear history bad~1 names the candidate and bad~2 its parent.",
+        "cmd": "cd bisect-lab\ngit diff bad~2 bad~1 -- groups.sh\ngit show bad~2:groups.sh > ../before.sh\ngit show bad~1:groups.sh > ../after.sh\nbash ../before.sh 5\nbash ../after.sh 5",
+        "result": "…\n2\n1",
+        "check": "Test adjacent inputs 3, 4 and 5. Explain the pattern using integer division.",
+        "q": "Which inputs expose this defect?",
+        "good": "Positive nonmultiples of four",
+        "bad": "Only exact multiples"
+      },
+      {
+        "name": "Close the search",
+        "body": "Resetting a bisect returns to the starting branch. Preserve the log and exact endpoints. A real report should also say which revisions failed to build and which were skipped.",
+        "cmd": "cd bisect-lab\ngit bisect reset\ngit status -sb\ngit log -1 --oneline bad~1",
+        "result": "## main\n… groups: Simplify division",
+        "check": "Write a regression report with an input, expected and observed output, endpoint IDs and tested parent. Label the report as a local exercise.",
+        "q": "Does ending bisect fix the program?",
+        "good": "No",
+        "bad": "Yes"
+      }
+    ]
+  },
+  {
+    "title": "Documentation",
+    "path": "~/kernel-lab/upstream",
+    "focus": "Good documentation changes resolve a concrete mismatch between the intended reader’s task and the implementation. Practice on a private excerpt and compare against current behavior before proposing a change.",
+    "deliver": "Produce a documentation review with a named audience, tested example, source reference, proposed wording and a check for duplicates.",
+    "fix": "Read the files from your own checkout. Paths can move. If a search misses, list tracked files with git ls-files and adapt. Keep local drafts outside the source tree.",
+    "rows": [
+      {
+        "name": "Find the reader",
+        "body": "A user guide answers what someone can run. An API reference explains a contract to a programmer. A contributor guide explains expectations. Pick one audience before editing.",
+        "cmd": "git ls-files 'Documentation/dev-tools/kunit/*.rst' | head -n 12",
+        "result": "… Documentation/dev-tools/kunit/start.rst …",
+        "check": "Choose one KUnit example encountered earlier. Describe what a newcomer already knows and where they could get stuck.",
+        "q": "What is the strongest reason to edit?",
+        "good": "A reproducible gap for a specific reader",
+        "bad": "A private preference for synonyms"
+      },
+      {
+        "name": "Test an example",
+        "body": "A command example has implicit prerequisites such as a working directory and enabled configuration. Compare its flags with this exact checkout’s help before calling it stale.",
+        "cmd": "grep -n 'kunit.py run' Documentation/dev-tools/kunit/start.rst | head\npython3 tools/testing/kunit/kunit.py run --help | head -n 25",
+        "result": "… kunit.py run …\n… usage …",
+        "check": "Check one flag against the runner. If it works, record a positive verification instead of inventing an issue.",
+        "q": "What is an essential comparison control?",
+        "good": "Same source revision",
+        "bad": "Same editor theme"
+      },
+      {
+        "name": "Follow a reference",
+        "body": "reStructuredText uses labels and roles for cross-references. A title change can affect navigation even when the surrounding prose reads well.",
+        "cmd": "grep -nE '^(\\\\.\\\\. _|.*:ref:|.*:doc:)' Documentation/dev-tools/kunit/start.rst | head",
+        "result": "… labels or references if present …",
+        "check": "Pick one reference and use git grep with its label in Documentation to locate both ends. Record any absence accurately.",
+        "q": "What should you check after renaming a label?",
+        "good": "Incoming references",
+        "bad": "Only local spelling"
+      },
+      {
+        "name": "Read kernel-doc",
+        "body": "Structured comments describe symbols, parameters and return semantics. A parameter description can become stale when a signature changes. Compare a comment with actual control flow.",
+        "cmd": "grep -n -A 10 '^/[*][*]' include/kunit/test.h | head -n 28\nscripts/kernel-doc -none include/kunit/test.h 2>&1 | head",
+        "result": "… structured comments …",
+        "check": "Find a documented function and compare argument names with its declaration. The tool can miss semantic mistakes.",
+        "q": "Does a clean syntax check guarantee a correct contract?",
+        "good": "No",
+        "bad": "Yes"
+      },
+      {
+        "name": "Write a local guide",
+        "body": "A minimal example should include starting directory, prerequisites, command and a recognizable success condition. Use the example you actually ran in Week 18.",
+        "cmd": "cat > ../practice-guide.rst <<'EOF'\nRun a focused example\n=====================\n\nFrom the Linux checkout, use the saved study fragment::\n\n   python3 tools/testing/kunit/kunit.py run --arch=x86_64 --jobs=2 --kunitconfig=../study.config example.example_simple_test\n\nConfirm the named case ran and passed.\nEOF\ncat ../practice-guide.rst",
+        "result": "Run a focused example\n=====================\n…",
+        "check": "Replace the reference to a saved fragment with explicit setup instructions in your draft. Explain why this local example is unsuitable for upstream unchanged.",
+        "q": "What implicit assumption remains?",
+        "good": "A local configuration file exists",
+        "bad": "The user has sent a patch"
+      },
+      {
+        "name": "Build a draft",
+        "body": "Sphinx turns documentation source into rendered pages. A small isolated build checks literal blocks and indentation without modifying the Linux tree. The kernel’s documentation build has additional extensions and dependencies.",
+        "cmd": "sudo apt install python3-sphinx\nmkdir -p ../doc-lab\ncp ../practice-guide.rst ../doc-lab/index.rst\nprintf \"project = 'Study'\\n\" > ../doc-lab/conf.py\nsphinx-build -W -b html ../doc-lab ../doc-html",
+        "result": "… build succeeded …",
+        "check": "Check the rendered command with grep -n 'kunit.py' ../doc-html/index.html. Explain why an isolated build cannot resolve kernel-specific references.",
+        "q": "What does -W do here?",
+        "good": "Treat warnings as build failures",
+        "bad": "Disable warnings"
+      },
+      {
+        "name": "Review against source",
+        "body": "A credible documentation patch describes how the omission affects a reader and which concrete test verifies the correction. Preserve the language and conventions of nearby examples.",
+        "cmd": "git status --short\ngit log -3 --oneline -- Documentation/dev-tools/kunit\ngrep -n 'SPHINXDIRS' Documentation/doc-guide/sphinx.rst | head",
+        "result": "… available documentation commits …",
+        "check": "For a real edited kernel document, build the relevant subtree using the checkout’s documented make htmldocs SPHINXDIRS=dev-tools instructions. Compare warnings with an unchanged baseline.",
+        "q": "Which warnings belong in your change report?",
+        "good": "New warnings and relevant baseline limitations",
+        "bad": "A claim of zero warnings without a build"
+      }
+    ]
+  },
+  {
+    "title": "Patch workshop",
+    "path": "~/kernel-lab/bisect-lab",
+    "focus": "Repair the regression in the private Git exercise. Learn how to prepare a focused diff and a mailing-list style patch before touching a live subsystem. Never mail this practice history.",
+    "deliver": "Keep a local v1 patch with a failing example, passing regression test, clean diff and a readable commit description.",
+    "fix": "Use only the Week 21 disposable repository and its local dummy identity. Check git status first. If you have unrelated changes, stop and preserve them.",
+    "rows": [
+      {
+        "name": "Branch from bad",
+        "body": "A patch should apply to an explicit base. Starting from the tagged regression gives another reviewer a precise point to reproduce the defect.",
+        "cmd": "git status --short\ngit switch -c fix/groups bad\ngit rev-parse HEAD\nbash ../check-groups.sh; echo \"$?\"",
+        "result": "… commit ID …\n1",
+        "check": "Record the base and confirm the failure before editing. If the topic already exists, inspect its commits first.",
+        "q": "What evidence shows the original behavior?",
+        "good": "A failing run at the recorded base",
+        "bad": "A branch name alone"
+      },
+      {
+        "name": "Make a small fix",
+        "body": "Use a quotient and a remainder comparison so the correction does not rely on adding three first. The workshop’s input contract is bounded nonnegative integers.",
+        "cmd": "echo 'echo $(( $1 / 4 + ($1 % 4 != 0) ))' > groups.sh\ngit diff -- groups.sh\nbash ../check-groups.sh; echo \"$?\"",
+        "result": "… +echo …\n0",
+        "check": "Explain each operator in the expression and trace it with input 5. Leave unrelated notes unchanged.",
+        "q": "What is added for a remainder of three?",
+        "good": "One group",
+        "bad": "Three groups"
+      },
+      {
+        "name": "Check edge cases",
+        "body": "The original oracle observes only five. Verify zero, both neighbors of a boundary, the boundary itself and a larger sample before asserting the contract.",
+        "cmd": "for n in 0 1 3 4 5 8 9 16; do echo \"$n $(bash groups.sh \"$n\")\"; done",
+        "result": "0 0\n1 1\n3 1\n4 1\n5 2\n8 2\n9 3\n16 4",
+        "check": "Compare against a hand-computed table. Explain one input range that the exercise deliberately excludes.",
+        "q": "Which input checks exact divisibility?",
+        "good": "16",
+        "bad": "9"
+      },
+      {
+        "name": "Review the index",
+        "body": "Git’s index is the staged snapshot. git diff shows unstaged edits, while git diff --cached shows what a normal commit will contain. Stage only the intended path.",
+        "cmd": "git add -- groups.sh\ngit diff --cached --check\ngit diff --cached --stat\ngit status --short",
+        "result": "… groups.sh …\nM  groups.sh",
+        "check": "Read git diff --cached line by line. Remove accidental staged paths with git restore --staged -- followed by that path, keeping your working changes.",
+        "q": "What should you review immediately before a normal commit?",
+        "good": "The staged diff",
+        "bad": "Only the unstaged diff"
+      },
+      {
+        "name": "Explain the change",
+        "body": "A short subsystem-prefixed subject states the action. The body gives the failure, cause and reason for the fix. Keep workshop identity and history separate from real Linux work.",
+        "cmd": "git commit -m 'groups: Count a partial final group' -m 'Five items currently produce one group because division discards the remainder. Count one extra group when the remainder is nonzero.'\ngit show -1 --stat",
+        "result": "… groups: Count a partial final group …",
+        "check": "Identify the symptom, causal explanation and proposed behavior. A human contributor handles their own DCO sign-off only when they can certify it.",
+        "q": "What belongs in the durable commit description?",
+        "good": "Why the behavior needs changing",
+        "bad": "Only a note that this is revision one"
+      },
+      {
+        "name": "Export v1",
+        "body": "git format-patch packages a commit as a plain-text mail message. It preserves the author, subject, explanation and diff. It does not transmit the message.",
+        "cmd": "git format-patch -1 --stdout > ../groups-v1.patch\nhead -n 20 ../groups-v1.patch",
+        "result": "From …\nFrom: Local Practice …\nSubject: [PATCH] groups: Count a partial final group\n…",
+        "check": "Locate the three-dash separator and the start of the diff. Confirm no unrelated content or personal data appears. Never send this file.",
+        "q": "Was email sent?",
+        "good": "No",
+        "bad": "Yes"
+      },
+      {
+        "name": "Apply independently",
+        "body": "A separate worktree can test whether a patch applies to its advertised base. A clean application alone says nothing about whether behavior is correct.",
+        "cmd": "git worktree add --detach ../review-v1 bad\ncd ../review-v1\ngit apply --check ../groups-v1.patch && git apply ../groups-v1.patch\nbash ../check-groups.sh; echo \"$?\"",
+        "result": "… detached HEAD …\n0",
+        "check": "Record the base, apply result and oracle status. Only a fresh review-v1 directory should be used.",
+        "q": "Which command tests the actual repair?",
+        "good": "The regression oracle",
+        "bad": "git apply --check alone"
+      }
+    ]
+  },
+  {
+    "title": "Review and v2",
+    "path": "~/kernel-lab/bisect-lab",
+    "focus": "Practice responding to a review that asks for a permanent regression test. Revise the local workshop series, compare versions and check the result on a clean base.",
+    "deliver": "Prepare a v2 series, a concise change history, a range comparison and a respectful inline reply to the request for evidence.",
+    "fix": "Stay on fix/groups in the Week 21 repository. Save v1 before changing history. All email examples are unsent drafts. Never upload the example identity.",
+    "rows": [
+      {
+        "name": "Read a review",
+        "body": "A reviewer asks whether exact groups still work and requests a permanent test. Separate the technical question from the requested action. Preserve the original revision for comparison.",
+        "cmd": "git branch workshop-v1 HEAD\ngit show -1 --format=fuller --stat",
+        "result": "… groups: Count a partial final group …",
+        "check": "Draft a reply quoting only the specific question. Include the observed result for 4 and explain what you will add.",
+        "q": "What should the reply include?",
+        "good": "Evidence and a concrete revision plan",
+        "bad": "Only a promise that the code works"
+      },
+      {
+        "name": "Add a test",
+        "body": "A regression test must fail for the original behavior and pass for the corrected behavior. Use explicit expected outputs rather than copying the implementation into the oracle.",
+        "cmd": "cat > test.sh <<'EOF'\nset -eu\nfor pair in 0:0 3:1 4:1 5:2 8:2 9:3; do\n    n=${pair%:*}\n    want=${pair#*:}\n    got=$(bash groups.sh \"$n\")\n    if [ \"$got\" != \"$want\" ]; then\n        echo \"$n expected $want got $got\"\n        exit 1\n    fi\ndone\necho passed\nEOF\nbash test.sh",
+        "result": "passed",
+        "check": "The percent expansion removes the suffix beginning at the colon. The hash expansion removes the prefix. Trace the pair 5:2 manually.",
+        "q": "Why specify expected results literally?",
+        "good": "Avoid reproducing the helper’s mistake",
+        "bad": "Make the test depend on its output"
+      },
+      {
+        "name": "Confirm red and green",
+        "body": "Use another worktree at bad and execute the new test against it. A failing example on the original version demonstrates the test’s sensitivity.",
+        "cmd": "git worktree add --detach ../review-old bad\n( cd ../review-old && bash ../bisect-lab/test.sh )\nbash test.sh",
+        "result": "3 expected 1 got 0\npassed",
+        "check": "Explain why the first failure occurs at 3 even though the original report used 5.",
+        "q": "What does a pass on both versions suggest?",
+        "good": "The regression may be untested",
+        "bad": "The regression is proven fixed"
+      },
+      {
+        "name": "Separate changes",
+        "body": "Keep each commit understandable. Here one commit fixes behavior and the next adds a test. In real subsystems the preferred grouping may differ.",
+        "cmd": "git add -- test.sh\ngit diff --cached --check\ngit commit -m 'groups: Exercise boundaries around four items' -m 'Check zero, complete groups and partial groups against explicit expected counts.'\ngit log --oneline bad..HEAD",
+        "result": "… groups: Exercise boundaries …\n… groups: Count a partial …",
+        "check": "Determine whether each commit remains usable independently. Describe when a test and fix might reasonably travel together.",
+        "q": "Which history does bad..HEAD show?",
+        "good": "New reachable commits beyond bad",
+        "bad": "Only files outside Git"
+      },
+      {
+        "name": "Compare revisions",
+        "body": "range-diff compares two series relative to their bases. It can reveal dropped commits, changed explanations and new tests. Its matching is heuristic, so inspect the actual patches too.",
+        "cmd": "git range-diff bad..workshop-v1 bad..HEAD\ngit diff --stat workshop-v1 HEAD",
+        "result": "… = … Count a partial final group\n… > … Exercise boundaries …\n… test.sh …",
+        "check": "Explain the unchanged fix and added test in two sentences. Check no unrelated edits slipped in.",
+        "q": "What does the added commit contain?",
+        "good": "Regression coverage",
+        "bad": "A second unrelated fix"
+      },
+      {
+        "name": "Prepare v2",
+        "body": "Use a revision marker for a changed series. Put revision history in a cover letter or below the separator, keeping the permanent explanation self-contained. RESEND is for an unchanged retransmission.",
+        "cmd": "git format-patch -v2 --cover-letter -o ../workshop-mail bad..HEAD\nls ../workshop-mail",
+        "result": "v2-0000-cover-letter.patch\nv2-0001-…patch\nv2-0002-…patch",
+        "check": "Draft the cover summary, baseline, tests and what changed since v1. Leave these workshop files local.",
+        "q": "Which subject marker fits changed work?",
+        "good": "v2",
+        "bad": "RESEND alone"
+      },
+      {
+        "name": "Review the series",
+        "body": "An independent review should check application order, expected results and whether the explanation matches the changes. git am applies mail patches as commits in this disposable worktree.",
+        "cmd": "git worktree add --detach ../review-v2 bad\ncd ../review-v2\ngit am ../workshop-mail/v2-000[12]-*.patch\nbash test.sh\ngit status --short",
+        "result": "Applying: groups: Count a partial final group\nApplying: groups: Exercise boundaries around four items\npassed",
+        "check": "Exclude the cover letter. If git am fails in this new worktree, inspect git status and use git am --abort there to cancel the attempted series. Draft the final reply with evidence.",
+        "q": "Which file is excluded from git am?",
+        "good": "The cover letter",
+        "bad": "The regression test patch"
+      }
+    ]
+  },
+  {
+    "title": "Find useful work",
+    "path": "~/kernel-lab/upstream",
+    "focus": "Choose one credible contribution route. A precise reproduction, a tested documentation correction or a careful test review can help maintainers. A source change needs an actual problem and evidence of its benefit.",
+    "deliver": "Write a one-page proposal in the contribution portfolio. Identify the tree, affected users, existing coverage, evidence, missing information and the reason to proceed or stop.",
+    "fix": "Use the local study route if history, network or time prevents validation. Never present classroom defects as Linux bugs. If you encounter a possible security issue, avoid public disclosure and follow the tree’s private reporting guidance.",
+    "rows": [
+      {
+        "name": "Refresh context",
+        "body": "The checkout used for training may lag current development. Fetching updates changes remote tracking references without changing your checked-out files. Reconfirm any issue against the relevant current tree.",
+        "cmd": "git status -sb\ngit fetch origin\ngit log -1 --oneline origin/HEAD\ngit log -1 --oneline HEAD",
+        "result": "… remote tip …\n… local baseline …",
+        "check": "Record both IDs. If origin/HEAD is absent, inspect git branch -r and select the actual default remote branch. Do not mix results from different revisions.",
+        "q": "Does git fetch alone switch the working files?",
+        "good": "No",
+        "bad": "Yes"
+      },
+      {
+        "name": "Choose your route",
+        "body": "Testing reports describe observed behavior. Documentation patches fix demonstrable confusion. Test patches protect behavior that lacks coverage. Select a small area you can explain and run.",
+        "cmd": "git ls-files 'Documentation/dev-tools/kunit/*' 'lib/kunit/*' 'tools/testing/selftests/filesystems/*' | head -n 24",
+        "result": "… tracked files …",
+        "check": "Pick one path related to a lab you ran. In Portfolio write the user problem and expected outcome. If you have no real issue, choose local rehearsal.",
+        "q": "Which proposal is more useful?",
+        "good": "An example that fails under stated prerequisites",
+        "bad": "A bulk style rewrite with no user impact"
+      },
+      {
+        "name": "Check duplicates",
+        "body": "Find existing assertions, examples and changes covering the same case. A shallow log is incomplete. A local search cannot rule out an outstanding mailing-list patch.",
+        "cmd": "git grep -n -F 'example_simple_test' -- Documentation lib/kunit tools/testing/kunit | head\ngit log -5 --oneline -- lib/kunit/kunit-example-test.c",
+        "result": "… source and documentation references …",
+        "check": "Repeat with your own search term. Add the closest existing coverage to Portfolio. Before any future submission check current subsystem discussions, or mark duplicate status unknown.",
+        "q": "Does a missing local hit prove no patch exists?",
+        "good": "No",
+        "bad": "Yes"
+      },
+      {
+        "name": "Map ownership",
+        "body": "Use the maintainer script to suggest recipients. Its output can include people from history. Verify roles, scope and lists against current MAINTAINERS and local rules instead of mailing everyone returned.",
+        "cmd": "scripts/get_maintainer.pl --nogit -f lib/kunit/kunit-example-test.c\ngrep -i -A 16 '^KUNIT' MAINTAINERS | head -n 22",
+        "result": "… maintainer and list candidates …",
+        "check": "Repeat for the exact affected path. In Portfolio record the subsystem, roles and relevant list. Explain any excluded match. Nothing is sent.",
+        "q": "Does get_maintainer.pl submit a patch?",
+        "good": "No, it suggests contacts",
+        "bad": "Yes, to all listed addresses"
+      },
+      {
+        "name": "Select the tree",
+        "body": "Some maintainers accept work against their own development branch. A T entry is a clue. Check for branch instructions, file exclusions, subsystem profiles and current expectations before choosing a base.",
+        "cmd": "grep -n -A 16 -i '^KUNIT' MAINTAINERS\nls Documentation/process/maintainer-* | head",
+        "result": "… KUNIT …\n… available profiles …",
+        "check": "Record the actual target tree and branch for your path. If your checkout differs, label this exercise local until you repeat it on the correct base.",
+        "q": "Is mainline always the requested base?",
+        "good": "No",
+        "bad": "Yes"
+      },
+      {
+        "name": "Start clean",
+        "body": "A separate worktree isolates the capstone from earlier exercises. This sample uses the fetched mainline tip. For a real change use the verified target ref in the appropriate repository.",
+        "cmd": "git worktree add -b study/capstone ../capstone origin/HEAD\ncd ../capstone\ngit status --short\ngit rev-parse HEAD | tee ../capstone-base",
+        "result": "… new branch …\n… full ID …",
+        "check": "Record the ID. If reusing the directory verify the branch and status first. Keep output files outside the tree. Run your baseline test before any edit.",
+        "q": "What should a clean git status --short print?",
+        "good": "Nothing",
+        "bad": "A list of changed files"
+      },
+      {
+        "name": "Triage decision",
+        "body": "A report needs enough detail to distinguish a defect from a configuration issue. Preserve the command, environment, good and bad behavior, reproducibility and limits. Remove secrets and unrelated personal data before sharing.",
+        "cmd": "cd ../capstone\ngit rev-parse HEAD\nuname -m\ngcc --version | head -1\nls Documentation/admin-guide/reporting-issues.rst",
+        "result": "… commit …\nx86_64\ngcc …\nDocumentation/admin-guide/reporting-issues.rst",
+        "check": "Write a draft report with expected and actual behavior. If this is a possible regression, include the last known good version. Decide whether to pursue a patch, testing report or local rehearsal.",
+        "q": "What if you cannot reproduce the claimed issue?",
+        "good": "Document the uncertainty and investigate",
+        "bad": "State the failure as confirmed"
+      }
+    ]
+  },
+  {
+    "title": "Contribution lab",
+    "path": "~/kernel-lab/capstone",
+    "focus": "Prepare one reviewable contribution or an honest local rehearsal. The default command path rehearses a KUnit change in a real Linux checkout. Replace it with your own justified work for a genuine candidate. Nothing here contacts maintainers.",
+    "deliver": "Export an evidence portfolio with a clear scope, base, reproduction, test comparison, ownership, review response and decision. Upstream acceptance is a separate maintainer decision.",
+    "fix": "Do not send the generated study example. Use a clean worktree and matching base. If your path or test differs, substitute it throughout. A testing-only report needs no dummy source edit, commit or patch.",
+    "rows": [
+      {
+        "name": "Baseline the case",
+        "body": "A before-and-after comparison requires the same base, environment and test command. For KUnit record the named case. For documentation reproduce the user’s failing example. For a report, preserve the unchanged tree.",
+        "cmd": "git status -sb\ngit rev-parse HEAD\npython3 tools/testing/kunit/kunit.py run --arch=x86_64 --jobs=2 --kunitconfig=../study.config 'example.example_simple_test'",
+        "result": "## study/capstone\n… base …\n… example_simple_test … Passed: 1 …",
+        "check": "Save the actual output and scope in Portfolio. The example should pass before the private exercise. If the real issue is absent, explain why and avoid manufacturing a fix.",
+        "q": "Which baseline has value?",
+        "good": "A named test with the precise base and result",
+        "bad": "An unverified assumption about the current tip"
+      },
+      {
+        "name": "Prepare a candidate",
+        "body": "For local rehearsal only, replay your private unit-test diff from Week 19 after inspecting it. For a real candidate, skip that command and implement the smallest change you can justify. A report-only route leaves the tree untouched.",
+        "cmd": "git apply --stat ../study-only.diff\ngit apply --check ../study-only.diff && git apply ../study-only.diff\ngit diff --check\ngit diff --stat",
+        "result": "… lib/kunit/kunit-example-test.c …",
+        "check": "Check all hunks. If the new base changed, compare the function with Week 19 and adapt the exercise locally. Explain the invariant, alternatives and possible side effects in your own words.",
+        "q": "Is a training helper a valid upstream feature request?",
+        "good": "No",
+        "bad": "Yes"
+      },
+      {
+        "name": "Test what changed",
+        "body": "For a kernel behavior change, demonstrate a reproducer that fails before the fix and passes afterward. For a test change, show that the new expectation detects an incorrect implementation. For documentation, test the revised instructions and build the affected docs.",
+        "cmd": "python3 tools/testing/kunit/kunit.py run --arch=x86_64 --jobs=2 --kunitconfig=../study.config 'example.example_simple_test'\ngit diff -- lib/kunit/kunit-example-test.c",
+        "result": "… example_simple_test … Passed: 1 …\n… study_groups …",
+        "check": "Compare with the intentional failure on Week 19. Identify added assertions even if the case count stays at one. Record skipped tests, affected architectures and remaining uncertainty.",
+        "q": "Does a single passing case guarantee broad compatibility?",
+        "good": "No",
+        "bad": "Yes"
+      },
+      {
+        "name": "Write the rationale",
+        "body": "A maintainer needs the problem, cause, scope and testing evidence. Keep one logical change per patch. The rehearsal uses an explicitly fictional identity for this local commit only. Real work requires your own appropriate identity and original explanation.",
+        "cmd": "git add -- lib/kunit/kunit-example-test.c\ngit diff --cached --check\ngit diff --cached --stat\ngit -c user.name='Local Practice' -c user.email='student@example.invalid' commit -m 'LOCAL ONLY: Exercise KUnit group boundaries' -m 'Use a private arithmetic example to demonstrate zero, complete and partial groups. This training fixture is not for upstream.'\ngit format-patch -1 --stdout > ../capstone-local.patch",
+        "result": "… LOCAL ONLY: Exercise KUnit group boundaries …",
+        "check": "For your own candidate review git diff --cached before committing. Use git commit with your own subject and rationale. For testing only, write a precise report instead. Do not reuse the fictional identity or training patch.",
+        "q": "What should a permanent commit message explain?",
+        "good": "The problem and reasoning for this solution",
+        "bad": "Only the review round number"
+      },
+      {
+        "name": "Check provenance",
+        "body": "Read the Developer’s Certificate of Origin in the local guide. A sign-off is your personal certification of contribution rights and a public record. Only you can decide whether you can certify it. Keep the training patch unsigned. A genuine author who can certify uses git commit -s when creating their own commit.",
+        "cmd": "grep -in -A 38 \"Developer.s Certificate of Origin\" Documentation/process/submitting-patches.rst | head -n 45\nscripts/checkpatch.pl ../capstone-local.patch",
+        "result": "… local guidance …\n… Missing Signed-off-by: line(s) …",
+        "check": "Inspect every diagnostic. Do not add a sign-off merely to silence a tool. Check licensing and provenance, disclose substantive generated content and testing assistance under the tree’s guidance, and never invent review or testing tags. Record unresolved issues.",
+        "q": "Who can make your personal DCO certification?",
+        "good": "You, after verifying the terms",
+        "bad": "A script or AI on your behalf"
+      },
+      {
+        "name": "Rehearse review",
+        "body": "A patch must apply at its stated base. Inspect the recipients chosen for the exact patch, then read the mail as a reviewer. Use plain text and include complete context. For testing-only feedback, reply to the relevant discussion with exact setup and results.",
+        "cmd": "git worktree add --detach ../capstone-check HEAD^\ngit -C ../capstone-check apply --check ../capstone-local.patch\nscripts/get_maintainer.pl --nogit ../capstone-local.patch\nhead -n 20 ../capstone-local.patch",
+        "result": "… detached HEAD …\n… suggested recipients …\n… LOCAL ONLY …",
+        "check": "Draft an inline answer to “Which input fails without the change?” and give evidence. Recheck affected lists. For real mail prepare git format-patch with the requested base and inspect a dry run directed only to yourself. Never send this local fixture.",
+        "q": "What does apply --check establish?",
+        "good": "Patch context matches this base",
+        "bad": "The modified software works"
+      },
+      {
+        "name": "Graduation review",
+        "body": "A good contributor knows when to hold a patch. For genuine work, follow the subsystem’s submission method, keep the rationale self-contained and respond to review with evidence. For an unchanged resend wait at least a week, often longer. For revisions include a change summary and retest.",
+        "cmd": "git log -1 --oneline\ngit status --short\ngit diff --check HEAD^ HEAD\ngit format-patch -1 --stdout | git patch-id --stable",
+        "result": "… local commit …\n… patch identifier …",
+        "check": "Export your Portfolio. Defend your work against three questions. Who benefits? What exact result supports it? What might still be wrong? If the work is local, duplicated, untested or lacks contribution rights, keep it private. No submission is required to finish.",
+        "q": "What is the right outcome for an unsupported patch?",
+        "good": "Hold it and address the missing evidence",
+        "bad": "Send it to several lists for visibility"
+      }
+    ]
+  }
+]
