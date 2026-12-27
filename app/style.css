@@ -786,3 +786,125 @@ label svg {
     gap: 4px;
   }
 }
+
+.mapButton,
+.chooseWeek {
+  margin: 0 8px 12px;
+  width: calc(100% - 16px);
+}
+.mapButton {
+  justify-content: flex-start;
+  color: var(--green);
+  font-weight: 600;
+  padding: 6px 0;
+}
+.mapButton svg:last-child {
+  margin-left: auto;
+  width: 16px;
+}
+.track {
+  margin-bottom: 18px;
+}
+.chooseWeek {
+  position: relative;
+}
+.chooseWeek select {
+  cursor: pointer;
+  appearance: none;
+  background: var(--bg);
+  color: var(--fg);
+  font:
+    600 13px "Inter Variable",
+    sans-serif;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  width: 100%;
+  padding: 12px 24px 12px 10px;
+  letter-spacing: -0.25px;
+}
+.chooseWeek svg {
+  pointer-events: none;
+  position: absolute;
+  right: 7px;
+  top: 12px;
+  width: 16px;
+  height: 16px;
+}
+nav button {
+  padding-block: 9px;
+  text-align: left;
+  font-size: 13.5px;
+  gap: 10px;
+}
+nav span {
+  flex-shrink: 0;
+}
+.unit {
+  margin: 22px 0 0;
+}
+.unit > div {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 6px;
+  margin-top: 10px;
+}
+.unit button {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--side);
+  position: relative;
+  height: 42px;
+  font-family: "IBM Plex Mono", monospace;
+  font-size: 13px;
+}
+.unit button:hover,
+.unit button[aria-current] {
+  border-color: var(--green);
+  color: var(--green);
+}
+.unit .passed {
+  background: var(--mint);
+  color: var(--green);
+}
+.unit button svg {
+  position: absolute;
+  top: 1px;
+  right: 1px;
+  width: 11px;
+  height: 11px;
+}
+.resume {
+  margin-top: 0;
+}
+@media (max-width: 480px) {
+  .unit > div {
+    gap: 3px;
+  }
+  .unit button {
+    height: 38px;
+    font-size: 12px;
+  }
+  dialog section {
+    padding: 18px;
+  }
+  .hero .eyebrow {
+    font-size: 12px;
+  }
+}
+@media (max-height: 820px) {
+  .brand {
+    padding-block: 18px;
+  }
+  .track {
+    margin-bottom: 12px;
+  }
+  footer {
+    padding-block: 10px;
+  }
+  footer button {
+    padding-block: 8px;
+  }
+  nav button {
+    padding-block: 7px;
+  }
+}

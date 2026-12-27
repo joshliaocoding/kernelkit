@@ -7,6 +7,8 @@ import {
   BookMarked,
   Check,
   ChevronRight,
+  ChevronDown,
+  CalendarDays,
   Clock3,
   Copy,
   FileText,
@@ -27,11 +29,17 @@ import {
 } from "lucide-react";
 import Computer from "./Computer";
 import Diagram, { Chip } from "./Diagram";
-import { lessons, terms } from "./course";
+import { lessons, terms, modules, moduleFor } from "./course";
 
 const number = (i: number) => String(i + 1).padStart(2, "0");
 const tabs = ["Lesson", "Practice lab", "Quiz"];
-const initial = { chapter: 0, done: [] as number[], notes: "", dark: false };
+const initial = {
+  version: 2,
+  chapter: 0,
+  done: [] as number[],
+  notes: "",
+  dark: false,
+};
 export default function Page() {
   const [data, set] = useState(initial),
     [ready, load] = useState(false),
@@ -42,6 +50,7 @@ export default function Page() {
   const [modal, popup] = useState(""),
     [search, find] = useState(""),
     [choice, pick] = useState(-1);
+  const [section, selectSection] = useState(0);
   const dialog = useRef<HTMLDialogElement>(null);
   const { chapter: i, done, dark } = data,
     l = lessons[i],
@@ -49,7 +58,23 @@ export default function Page() {
   useEffect(() => {
     try {
       const raw = localStorage.getItem("kernelkit1");
-      if (raw) set(JSON.parse(raw));
+      if (raw) {
+        const prior = JSON.parse(raw);
+        const oldDays = [0, 1, 20, 21, 22, 24, 25, 29];
+        const migrate = (n: number) => (prior.version === 2 ? n : oldDays[n]);
+        const chapter = migrate(prior.chapter) ?? 0;
+        const completed: number[] = prior.done
+          .map(migrate)
+          .filter((n: number) => !!lessons[n]);
+        set({
+          ...initial,
+          chapter,
+          done: completed,
+          notes: prior.notes ?? "",
+          dark: !!prior.dark,
+        });
+        selectSection(moduleFor(chapter));
+      }
     } catch {
       save(false);
     }
@@ -69,6 +94,7 @@ export default function Page() {
   }, [modal]);
   function go(n: number, t = 0) {
     set({ ...data, chapter: n });
+    selectSection(moduleFor(n));
     show(t);
     open(false);
     popup("");
@@ -123,20 +149,43 @@ export default function Page() {
           <div className="track">
             <div style={{ width: (100 * done.length) / total + "%" }} />
           </div>
-          <div className="eyebrow">Chapters</div>
+          <button
+            className="mapButton"
+            onClick={() => resource("30-day course map")}
+          >
+            <CalendarDays /> Course map <ChevronRight />
+          </button>
+          <div className="chooseWeek">
+            <select
+              aria-label="Course section"
+              value={section}
+              onChange={(e) => selectSection(Number(e.target.value))}
+            >
+              {modules.map((m, k) => (
+                <option key={k} value={k}>
+                  {k === 4 ? "Days 29–30" : "Week " + (k + 1)} · {m.title}
+                </option>
+              ))}
+            </select>
+            <ChevronDown />
+          </div>
           <nav>
-            {lessons.map((item, n) => (
-              <button
-                key={n}
-                aria-current={n === i ? "step" : undefined}
-                onClick={() => go(n)}
-              >
-                <span className={done.includes(n) ? "done" : ""}>
-                  {done.includes(n) ? <Check size={15} /> : number(n)}
-                </span>
-                {item.name}
-              </button>
-            ))}
+            {lessons.map(
+              (item, n) =>
+                n >= modules[section].start &&
+                n < modules[section].end && (
+                  <button
+                    key={n}
+                    aria-current={n === i ? "step" : undefined}
+                    onClick={() => go(n)}
+                  >
+                    <span className={done.includes(n) ? "done" : ""}>
+                      {done.includes(n) ? <Check size={15} /> : number(n)}
+                    </span>
+                    {item.name}
+                  </button>
+                ),
+            )}
           </nav>
         </div>
         <footer>
@@ -157,7 +206,7 @@ export default function Page() {
       <main>
         <header>
           <button
-            aria-label="Toggle chapters"
+            aria-label="Toggle days"
             className="desktop"
             onClick={() => hide(!hidden)}
           >
@@ -165,14 +214,14 @@ export default function Page() {
           </button>
           <button
             className="smallOnly"
-            aria-label="Show chapters"
+            aria-label="Show days"
             onClick={() => open(true)}
           >
             <Menu />
           </button>
           <div className="crumb">Linux Kernel from Scratch</div>
           <ChevronRight size={15} className="chev" />
-          <span className="crumb2">Chapter {number(i)}</span>
+          <span className="crumb2">Day {number(i)} of 30</span>
           <span className="saved">
             <i />
             {saved ? "Saved locally" : "Session only"}
@@ -189,7 +238,7 @@ export default function Page() {
             <div className="grid" />
             <Computer />
             <div className="heroText">
-              <div className="eyebrow">Chapter {number(i)}</div>
+              <div className="eyebrow">Day {number(i)} of 30</div>
               <h1>{l.name}</h1>
               <p>{l.intro}</p>
               <div className="meta">
@@ -232,7 +281,7 @@ export default function Page() {
                     </strong>
                     <p>
                       {i === 0
-                        ? "Compile Linux from source, write a tiny C program and boot both in a virtual computer. Practice here or use an x86-64 Ubuntu terminal for the real build. Each correct quiz answer completes a chapter."
+                        ? "Over 30 days, explore how Linux runs programs, shares CPU time and manages memory. Then compile Linux, write a tiny C program and boot both in a virtual machine. Plan for 15–30 minutes most days and extra time on build days. Each quiz marks a day complete. Use the simulator here or follow the labs in order in an x86-64 Ubuntu terminal for a real build."
                         : l.task +
                           ". Open the practice lab to follow the commands and compare your output."}
                     </p>
@@ -270,7 +319,7 @@ export default function Page() {
                     <div>
                       <strong>
                         {choice === l.answer
-                          ? "Correct! Chapter complete."
+                          ? "Correct! Day complete."
                           : "Try again"}
                       </strong>
                       <p>{l.why}</p>
@@ -280,9 +329,7 @@ export default function Page() {
                 {choice === l.answer && (
                   <Next
                     label={
-                      done.length === total
-                        ? "See course summary"
-                        : "Next chapter"
+                      done.length === total ? "See course summary" : "Next day"
                     }
                     action={() =>
                       done.length === total
@@ -301,12 +348,12 @@ export default function Page() {
           <div className="bottom">
             {i > 0 && (
               <button onClick={() => go(i - 1)}>
-                <ArrowLeft /> Previous chapter
+                <ArrowLeft /> Previous day
               </button>
             )}
             {i < total - 1 && (
               <button onClick={() => go(i + 1)}>
-                Next chapter <ArrowRight />
+                Next day <ArrowRight />
               </button>
             )}
           </div>
@@ -326,7 +373,52 @@ export default function Page() {
               <X />
             </button>
           </div>
-          {modal === "Glossary" ? (
+          {modal === "30-day course map" ? (
+            <>
+              <p>
+                Explore one lesson each day. Start with the first unfinished
+                quiz or pick a day below.
+              </p>
+              {done.length < total && (
+                <button
+                  className="primary resume"
+                  onClick={() =>
+                    go(lessons.findIndex((_, n) => !done.includes(n)))
+                  }
+                >
+                  Continue to Day{" "}
+                  {number(lessons.findIndex((_, n) => !done.includes(n)))}
+                  <ArrowRight />
+                </button>
+              )}
+              {modules.map((m, k) => (
+                <div key={k} className="unit">
+                  <strong>
+                    {k === 4 ? "Days 29–30" : "Week " + (k + 1)} · {m.title}
+                  </strong>
+                  <div>
+                    {lessons.map(
+                      (lesson, n) =>
+                        n >= m.start &&
+                        n < m.end && (
+                          <button
+                            key={n}
+                            title={lesson.name}
+                            aria-label={"Day " + number(n) + " " + lesson.name}
+                            aria-current={n === i ? "step" : undefined}
+                            className={done.includes(n) ? "passed" : ""}
+                            onClick={() => go(n)}
+                          >
+                            {number(n)}
+                            {done.includes(n) && <Check />}
+                          </button>
+                        ),
+                    )}
+                  </div>
+                </div>
+              ))}
+            </>
+          ) : modal === "Glossary" ? (
             <>
               <label>
                 <Search />
@@ -367,8 +459,8 @@ export default function Page() {
           ) : modal === "Reset progress" ? (
             <>
               <p>
-                Clear all chapter completions and return to Chapter 01? Your
-                notes will stay.
+                Clear all daily completions and return to Day 01? Your notes
+                will stay.
               </p>
               <button
                 className="primary"
@@ -384,11 +476,14 @@ export default function Page() {
             <>
               <Trophy />
               <p>
-                You passed all eight quizzes. To confirm a real build, check
-                that your QEMU greeting matches your kernel release. Simulated
-                output only demonstrates the expected result.
+                You passed all 30 quizzes. To confirm a real build, check that
+                your QEMU greeting matches your kernel release. Simulated output
+                only demonstrates the expected result.
               </p>
-              <Next label="Review verification" action={() => go(7, 1)} />
+              <Next
+                label="Review verification"
+                action={() => go(total - 1, 1)}
+              />
             </>
           ) : null}
         </section>

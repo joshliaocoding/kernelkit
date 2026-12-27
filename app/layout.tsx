@@ -4,7 +4,7 @@ import "./style.css";
 export const metadata = {
   title: "KernelKit • Linux Kernel from Scratch",
   description:
-    "Configure, compile and boot your first Linux kernel in eight interactive chapters.",
+    "Learn operating systems in 30 days with C and shell labs. Configure, compile and boot your own Linux kernel.",
 };
 export default function Layout({ children }: { children: React.ReactNode }) {
   return (
