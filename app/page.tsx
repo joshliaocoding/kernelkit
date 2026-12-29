@@ -31,7 +31,8 @@ import {
 import Computer from "./Computer";
 import { FieldGuide } from "./Review";
 import Diagram, { Chip } from "./Diagram";
-import Portfolio, { emptyPortfolio, type PortfolioData } from "./Portfolio";
+import Portfolio, { type PortfolioData } from "./Portfolio";
+import { initial, readProgress, storageKey } from "./progress";
 import {
   lessons,
   terms,
@@ -45,14 +46,6 @@ import {
 
 const number = (i: number) => String(i + 1).padStart(2, "0");
 const tabs = ["Lesson", "Practice lab", "Quiz"];
-const initial = {
-  version: 3,
-  portfolio: emptyPortfolio,
-  chapter: 0,
-  done: [] as number[],
-  notes: "",
-  dark: false,
-};
 export default function Page() {
   const [data, set] = useState(initial),
     [ready, load] = useState(false),
@@ -68,29 +61,17 @@ export default function Page() {
   const setPortfolio = (portfolio: PortfolioData) =>
     set((prev) => ({ ...prev, portfolio }));
   const dialog = useRef<HTMLDialogElement>(null);
+  const fromOtherTab = useRef(false);
   const { chapter: i, done, dark } = data,
     l = lessons[i],
     total = lessons.length;
   useEffect(() => {
     try {
-      const raw = localStorage.getItem("kernelkit1");
+      const raw = localStorage.getItem(storageKey);
       if (raw) {
-        const prior = JSON.parse(raw);
-        const oldDays = [0, 1, 20, 21, 22, 24, 25, 29];
-        const migrate = (n: number) => (prior.version >= 2 ? n : oldDays[n]);
-        const chapter = migrate(prior.chapter) ?? 0;
-        const completed: number[] = prior.done
-          .map(migrate)
-          .filter((n: number) => !!lessons[n]);
-        set({
-          ...initial,
-          chapter,
-          done: completed,
-          notes: prior.notes ?? "",
-          portfolio: prior.portfolio ?? emptyPortfolio,
-          dark: !!prior.dark,
-        });
-        selectSection(moduleFor(chapter));
+        const prior = readProgress(raw);
+        set(prior);
+        selectSection(moduleFor(prior.chapter));
       }
     } catch {
       save(false);
@@ -98,12 +79,26 @@ export default function Page() {
     load(true);
   }, []);
   useEffect(() => {
-    if (ready)
-      try {
-        localStorage.setItem("kernelkit1", JSON.stringify(data));
-      } catch {
-        save(false);
-      }
+    const sync = (e: StorageEvent) => {
+      if (e.key !== storageKey || !e.newValue) return;
+      const next = readProgress(e.newValue);
+      fromOtherTab.current = true;
+      set((prev) => ({ ...next, chapter: prev.chapter }));
+    };
+    window.addEventListener("storage", sync);
+    return () => window.removeEventListener("storage", sync);
+  }, []);
+  useEffect(() => {
+    if (!ready) return;
+    if (fromOtherTab.current) {
+      fromOtherTab.current = false;
+      return;
+    }
+    try {
+      localStorage.setItem(storageKey, JSON.stringify(data));
+    } catch {
+      save(false);
+    }
   }, [data, ready]);
   useEffect(() => {
     if (modal) {
@@ -112,7 +107,7 @@ export default function Page() {
     } else dialog.current?.close();
   }, [modal]);
   function go(n: number, t = 0) {
-    set({ ...data, chapter: n });
+    set((prev) => ({ ...prev, chapter: n }));
     selectSection(moduleFor(n));
     show(t);
     open(false);
@@ -129,7 +124,7 @@ export default function Page() {
   function answer(n: number) {
     pick(n);
     if (n === l.answer && !done.includes(i))
-      set({ ...data, done: [...done, i] });
+      set((prev) => ({ ...prev, done: [...prev.done, i] }));
   }
   return (
     <div
@@ -273,7 +268,7 @@ export default function Page() {
           </span>
           <button
             aria-label={dark ? "Light mode" : "Dark mode"}
-            onClick={() => set({ ...data, dark: !dark })}
+            onClick={() => set((prev) => ({ ...prev, dark: !prev.dark }))}
           >
             {dark ? <Sun /> : <Moon />}
           </button>
@@ -550,7 +545,10 @@ export default function Page() {
               <textarea
                 value={data.notes}
                 placeholder="Write your course notes…"
-                onChange={(e) => set({ ...data, notes: e.target.value })}
+                onChange={(e) => {
+                  const notes = e.target.value;
+                  set((prev) => ({ ...prev, notes }));
+                }}
               />
             </>
           ) : modal === "Reset progress" ? (
@@ -563,7 +561,7 @@ export default function Page() {
                 className="primary"
                 onClick={() => {
                   go(0);
-                  set({ ...data, chapter: 0, done: [] });
+                  set((prev) => ({ ...prev, done: [] }));
                 }}
               >
                 Reset progress
